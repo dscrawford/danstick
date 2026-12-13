@@ -1708,5 +1708,277 @@
     }
    ]
   }
+ },
+ {
+  "in": "xboxseries",
+  "out": {
+   "controls": [
+    {
+     "canonical": "a",
+     "kind": "button",
+     "label": "A (bottom)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.72,
+     "y": 0.46
+    },
+    {
+     "canonical": "b",
+     "kind": "button",
+     "label": "B (right)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.78,
+     "y": 0.38
+    },
+    {
+     "canonical": "x",
+     "kind": "button",
+     "label": "X (left)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.66,
+     "y": 0.38
+    },
+    {
+     "canonical": "y",
+     "kind": "button",
+     "label": "Y (top)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.72,
+     "y": 0.3
+    },
+    {
+     "canonical": "dpup",
+     "kind": "dpad",
+     "label": "D-pad up",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.38,
+     "y": 0.58
+    },
+    {
+     "canonical": "dpdown",
+     "kind": "dpad",
+     "label": "D-pad down",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.38,
+     "y": 0.72
+    },
+    {
+     "canonical": "dpleft",
+     "kind": "dpad",
+     "label": "D-pad left",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.33,
+     "y": 0.65
+    },
+    {
+     "canonical": "dpright",
+     "kind": "dpad",
+     "label": "D-pad right",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.43,
+     "y": 0.65
+    },
+    {
+     "canonical": "back",
+     "kind": "button",
+     "label": "View",
+     "radius": 0.03,
+     "retroarch": "",
+     "x": 0.43,
+     "y": 0.38
+    },
+    {
+     "canonical": "start",
+     "kind": "button",
+     "label": "Menu",
+     "radius": 0.03,
+     "retroarch": "",
+     "x": 0.57,
+     "y": 0.38
+    },
+    {
+     "canonical": "guide",
+     "kind": "button",
+     "label": "Xbox button",
+     "radius": 0.04,
+     "retroarch": "",
+     "x": 0.5,
+     "y": 0.26
+    },
+    {
+     "canonical": "misc1",
+     "kind": "button",
+     "label": "Share",
+     "radius": 0.025,
+     "retroarch": "",
+     "x": 0.5,
+     "y": 0.46
+    },
+    {
+     "canonical": "leftshoulder",
+     "kind": "shoulder",
+     "label": "LB",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.26,
+     "y": 0.18
+    },
+    {
+     "canonical": "rightshoulder",
+     "kind": "shoulder",
+     "label": "RB",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.74,
+     "y": 0.18
+    },
+    {
+     "canonical": "lefttrigger",
+     "kind": "shoulder",
+     "label": "LT",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.3,
+     "y": 0.1
+    },
+    {
+     "canonical": "righttrigger",
+     "kind": "shoulder",
+     "label": "RT",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.7,
+     "y": 0.1
+    },
+    {
+     "canonical": "leftstick_up",
+     "kind": "stick",
+     "label": "Left stick up",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.28,
+     "y": 0.31
+    },
+    {
+     "canonical": "leftstick_down",
+     "kind": "stick",
+     "label": "Left stick down",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.28,
+     "y": 0.45
+    },
+    {
+     "canonical": "leftstick_left",
+     "kind": "stick",
+     "label": "Left stick left",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.21,
+     "y": 0.38
+    },
+    {
+     "canonical": "leftstick_right",
+     "kind": "stick",
+     "label": "Left stick right",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.35,
+     "y": 0.38
+    },
+    {
+     "canonical": "rightstick_up",
+     "kind": "stick",
+     "label": "Right stick up",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.62,
+     "y": 0.58
+    },
+    {
+     "canonical": "rightstick_down",
+     "kind": "stick",
+     "label": "Right stick down",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.62,
+     "y": 0.72
+    },
+    {
+     "canonical": "rightstick_left",
+     "kind": "stick",
+     "label": "Right stick left",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.55,
+     "y": 0.65
+    },
+    {
+     "canonical": "rightstick_right",
+     "kind": "stick",
+     "label": "Right stick right",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.69,
+     "y": 0.65
+    },
+    {
+     "canonical": "leftstick",
+     "kind": "button",
+     "label": "Left stick press (L3)",
+     "radius": 0.03,
+     "retroarch": "",
+     "x": 0.28,
+     "y": 0.38
+    },
+    {
+     "canonical": "rightstick",
+     "kind": "button",
+     "label": "Right stick press (R3)",
+     "radius": 0.03,
+     "retroarch": "",
+     "x": 0.62,
+     "y": 0.65
+    }
+   ],
+   "id": "xboxseries",
+   "image": "",
+   "label": "Xbox Series",
+   "shapes": [
+    {
+     "kind": "rect",
+     "points": [
+      0.18,
+      0.24,
+      0.64,
+      0.32
+     ],
+     "radius": 0.16
+    },
+    {
+     "kind": "circle",
+     "points": [
+      0.3,
+      0.66
+     ],
+     "radius": 0.13
+    },
+    {
+     "kind": "circle",
+     "points": [
+      0.7,
+      0.66
+     ],
+     "radius": 0.13
+    }
+   ]
+  }
  }
 ]

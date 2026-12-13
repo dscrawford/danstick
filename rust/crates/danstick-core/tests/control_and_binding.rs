@@ -41,7 +41,7 @@ fn the_canonical_names_are_still_the_ones_the_python_wrote_to_disk() {
 }
 
 #[test]
-fn the_four_left_stick_halves_are_what_was_added_after_the_python() {
+fn what_was_added_after_the_python_is_the_left_stick_then_the_xbox_extras() {
     let names: Vec<&str> = CANONICAL_ORDER
         .iter()
         .skip(PYTHON_NAMES.len())
@@ -53,7 +53,11 @@ fn the_four_left_stick_halves_are_what_was_added_after_the_python() {
             "leftstick_up",
             "leftstick_down",
             "leftstick_left",
-            "leftstick_right"
+            "leftstick_right",
+            "leftstick",
+            "rightstick",
+            "guide",
+            "misc1",
         ]
     );
 }
@@ -75,7 +79,7 @@ fn canonical_order_is_a_permutation_of_every_control() {
     assert_eq!(ordered, all);
     assert_eq!(
         ordered.len(),
-        22,
+        26,
         "a control missing from the order is never written out"
     );
     for control in Control::ALL {
@@ -122,10 +126,6 @@ fn a_name_that_differs_only_in_case_or_whitespace_is_refused() {
 fn a_name_from_a_neighbouring_vocabulary_is_refused() {
     // SDL field names, RetroArch keys and SDL controls danstick does not model.
     for name in [
-        "guide",
-        "leftstick",
-        "rightstick",
-        "misc1",
         "paddle1",
         "dpadup",
         "dpad_up",
@@ -145,11 +145,11 @@ fn a_name_from_a_neighbouring_vocabulary_is_refused() {
 
 #[test]
 fn the_refusal_names_the_string_it_refused() {
-    let error = "guide"
+    let error = "paddle1"
         .parse::<Control>()
-        .expect_err("guide is not a control");
-    assert_eq!(error, UnknownControl("guide".to_owned()));
-    assert_eq!(error.to_string(), "\"guide\" is not a canonical control");
+        .expect_err("paddle1 is not a control");
+    assert_eq!(error, UnknownControl("paddle1".to_owned()));
+    assert_eq!(error.to_string(), "\"paddle1\" is not a canonical control");
     let padded = " a"
         .parse::<Control>()
         .expect_err("a padded name is not a control");
@@ -168,14 +168,17 @@ fn sdl_field_is_total_and_injective() {
             panic!("{control} and {other} both write the SDL field {field:?}");
         }
     }
-    assert_eq!(seen.len(), 22);
+    assert_eq!(seen.len(), 26);
 }
 
 #[test]
-fn retroarch_key_is_total_and_injective() {
+fn retroarch_key_is_injective_and_missing_only_where_the_retropad_has_no_button() {
     let mut seen: BTreeMap<&str, Control> = BTreeMap::new();
     for control in Control::ALL {
-        let key = control.retroarch_key();
+        let Some(key) = control.retroarch_key() else {
+            assert_eq!(control, Control::Misc1, "{control} has no RetroArch key");
+            continue;
+        };
         assert!(
             key.starts_with("input_"),
             "{control} has a key RetroArch will not read: {key:?}"
@@ -188,15 +191,15 @@ fn retroarch_key_is_total_and_injective() {
             panic!("{control} and {other} both write the RetroArch key {key:?}");
         }
     }
-    assert_eq!(seen.len(), 22);
+    assert_eq!(seen.len(), 25);
 }
 
 #[test]
 fn retroarch_and_sdl_disagree_about_a_and_b_deliberately() {
-    assert_eq!(Control::A.retroarch_key(), "input_b_btn");
-    assert_eq!(Control::B.retroarch_key(), "input_a_btn");
-    assert_eq!(Control::X.retroarch_key(), "input_y_btn");
-    assert_eq!(Control::Y.retroarch_key(), "input_x_btn");
+    assert_eq!(Control::A.retroarch_key(), Some("input_b_btn"));
+    assert_eq!(Control::B.retroarch_key(), Some("input_a_btn"));
+    assert_eq!(Control::X.retroarch_key(), Some("input_y_btn"));
+    assert_eq!(Control::Y.retroarch_key(), Some("input_x_btn"));
     assert_eq!(Control::A.sdl_field(), "a");
     assert_eq!(Control::B.sdl_field(), "b");
     assert_eq!(Control::X.sdl_field(), "x");
@@ -209,22 +212,23 @@ fn the_face_buttons_are_the_only_controls_whose_two_spellings_cross() {
     for control in Control::ALL {
         let key_stem = control
             .retroarch_key()
+            .unwrap_or_default()
             .trim_start_matches("input_")
             .trim_end_matches("_btn");
         if crossed.contains(&control) {
             assert_ne!(key_stem, control.sdl_field(), "{control} should cross");
         }
     }
-    assert_eq!(Control::Back.retroarch_key(), "input_select_btn");
-    assert_eq!(Control::Start.retroarch_key(), "input_start_btn");
-    assert_eq!(Control::LeftShoulder.retroarch_key(), "input_l_btn");
-    assert_eq!(Control::RightShoulder.retroarch_key(), "input_r_btn");
-    assert_eq!(Control::LeftTrigger.retroarch_key(), "input_l2_btn");
-    assert_eq!(Control::RightTrigger.retroarch_key(), "input_r2_btn");
-    assert_eq!(Control::DpadUp.retroarch_key(), "input_up_btn");
-    assert_eq!(Control::DpadDown.retroarch_key(), "input_down_btn");
-    assert_eq!(Control::DpadLeft.retroarch_key(), "input_left_btn");
-    assert_eq!(Control::DpadRight.retroarch_key(), "input_right_btn");
+    assert_eq!(Control::Back.retroarch_key(), Some("input_select_btn"));
+    assert_eq!(Control::Start.retroarch_key(), Some("input_start_btn"));
+    assert_eq!(Control::LeftShoulder.retroarch_key(), Some("input_l_btn"));
+    assert_eq!(Control::RightShoulder.retroarch_key(), Some("input_r_btn"));
+    assert_eq!(Control::LeftTrigger.retroarch_key(), Some("input_l2_btn"));
+    assert_eq!(Control::RightTrigger.retroarch_key(), Some("input_r2_btn"));
+    assert_eq!(Control::DpadUp.retroarch_key(), Some("input_up_btn"));
+    assert_eq!(Control::DpadDown.retroarch_key(), Some("input_down_btn"));
+    assert_eq!(Control::DpadLeft.retroarch_key(), Some("input_left_btn"));
+    assert_eq!(Control::DpadRight.retroarch_key(), Some("input_right_btn"));
 }
 
 #[test]
@@ -237,7 +241,11 @@ fn the_four_right_stick_halves_spell_the_same_direction_to_both_consumers() {
     ];
     for (control, field, key) in halves {
         assert_eq!(control.sdl_field(), field, "{control}'s SDL half-axis");
-        assert_eq!(control.retroarch_key(), key, "{control}'s RetroArch key");
+        assert_eq!(
+            control.retroarch_key(),
+            Some(key),
+            "{control}'s RetroArch key"
+        );
     }
 }
 
@@ -251,11 +259,15 @@ fn the_four_left_stick_halves_spell_the_same_direction_to_both_consumers() {
     ];
     for (control, field, key) in halves {
         assert_eq!(control.sdl_field(), field, "{control}'s SDL half-axis");
-        assert_eq!(control.retroarch_key(), key, "{control}'s RetroArch key");
+        assert_eq!(
+            control.retroarch_key(),
+            Some(key),
+            "{control}'s RetroArch key"
+        );
     }
     // Not the shoulder or the trigger, which own the plain `input_l_*` keys.
-    assert_eq!(Control::LeftShoulder.retroarch_key(), "input_l_btn");
-    assert_eq!(Control::LeftTrigger.retroarch_key(), "input_l2_btn");
+    assert_eq!(Control::LeftShoulder.retroarch_key(), Some("input_l_btn"));
+    assert_eq!(Control::LeftTrigger.retroarch_key(), Some("input_l2_btn"));
 }
 
 #[test]
@@ -306,7 +318,7 @@ fn every_control_serialises_as_its_own_on_disk_name() {
 #[test]
 fn deserialising_an_unknown_name_fails_rather_than_defaulting_to_a_button() {
     // Defaulting would bind the user's press to whichever control sorted.
-    for raw in ["\"guide\"", "\"A\"", "\"\"", "\"dpUp\""] {
+    for raw in ["\"paddle1\"", "\"A\"", "\"\"", "\"dpUp\""] {
         let parsed: Result<Control, _> = serde_json::from_str(raw);
         assert!(parsed.is_err(), "{raw} deserialized");
     }

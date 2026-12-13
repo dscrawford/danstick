@@ -28,7 +28,7 @@ fn effective_key(overrides: &BTreeMap<Control, String>, control: Control) -> Str
     overrides
         .get(&control)
         .cloned()
-        .unwrap_or_else(|| control.retroarch_key().to_owned())
+        .unwrap_or_else(|| control.retroarch_key().unwrap_or_default().to_owned())
 }
 
 #[test]
@@ -553,8 +553,11 @@ fn every_canonical_name_in_every_layout_is_spellable_by_both_consumers() {
                 "{} / {control} has no SDL field",
                 layout.id
             );
+            // Share has no RetroPad button; a layout that wants it there names a key.
             assert!(
-                !control.retroarch_key().is_empty(),
+                control == Control::Misc1
+                    || layout.retroarch_keys().contains_key(&control)
+                    || control.retroarch_key().is_some(),
                 "{} / {control} has no RetroArch key",
                 layout.id
             );
@@ -670,7 +673,17 @@ fn the_generic_pad_is_a_layout_but_not_a_console() {
 fn consoles_preserves_catalogue_order() {
     assert_eq!(
         layout::consoles(),
-        ["snes", "n64", "arcade", "gamecube", "ps2", "switch", "wiiu", "genesis"]
+        [
+            "snes",
+            "n64",
+            "arcade",
+            "gamecube",
+            "ps2",
+            "switch",
+            "wiiu",
+            "genesis",
+            "xboxseries"
+        ]
     );
 }
 
@@ -1151,12 +1164,15 @@ fn a_genesis_pad_is_six_buttons_in_two_rows_with_mode_for_select() {
 }
 
 #[test]
-fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_three_more() {
+fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_four_more() {
     let with_right: Vec<&str> = shipped_ids()
         .into_iter()
         .filter(|id| layout::get(id).order().contains(&Control::RightStickUp))
         .collect();
-    assert_eq!(with_right, ["generic", "n64", "gamecube", "switch", "wiiu"]);
+    assert_eq!(
+        with_right,
+        ["generic", "n64", "gamecube", "switch", "wiiu", "xboxseries"]
+    );
     // Which of the two it is, is in the label and nowhere else.
     for (id, word) in [
         ("generic", "Right stick up"),
@@ -1164,6 +1180,7 @@ fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_three_more(
         ("gamecube", "C-stick up"),
         ("switch", "Right stick up"),
         ("wiiu", "Right stick up"),
+        ("xboxseries", "Right stick up"),
     ] {
         let label = layout::get(id)
             .controls
@@ -1180,7 +1197,10 @@ fn every_pad_with_an_analog_stick_asks_about_all_four_of_its_halves() {
         .into_iter()
         .filter(|id| layout::get(id).order().contains(&Control::LeftStickUp))
         .collect();
-    assert_eq!(with_left, ["generic", "n64", "gamecube", "switch", "wiiu"]);
+    assert_eq!(
+        with_left,
+        ["generic", "n64", "gamecube", "switch", "wiiu", "xboxseries"]
+    );
     for id in &with_left {
         let order = layout::get(id).order();
         for half in [
@@ -1313,10 +1333,21 @@ fn a_layout_naming_a_control_the_vocabulary_does_not_have_is_rejected() {
     let json = r#"{
         "id": "typo",
         "label": "Typo",
-        "controls": [{"canonical": "guide", "label": "Guide", "x": 0.5, "y": 0.5}]
+        "controls": [{"canonical": "paddle1", "label": "Paddle", "x": 0.5, "y": 0.5}]
     }"#;
     assert!(
         serde_json::from_str::<Layout>(json).is_err(),
-        "\"guide\" was accepted"
+        "\"paddle1\" was accepted"
     );
+}
+
+#[test]
+fn the_xbox_series_walk_asks_for_every_button_on_the_pad() {
+    let order = layout::get("xboxseries").order();
+    assert_eq!(order.len(), Control::ALL.len(), "a Series pad has all 26");
+    for control in Control::ALL {
+        assert!(order.contains(&control), "xboxseries is missing {control}");
+    }
+    // An Xbox pad's own walk stays the generic one: only the console asks for this.
+    assert_eq!(layout::for_icon("xbox").id, layout::default_id());
 }

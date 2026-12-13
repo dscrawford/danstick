@@ -700,6 +700,11 @@ fn a_capture_of_every_control_writes_every_field() {
         (Control::LeftStickDown, Binding::axis(1, 1)),
         (Control::LeftStickLeft, Binding::axis(0, -1)),
         (Control::LeftStickRight, Binding::axis(0, 1)),
+        // An Xbox Series pad's clicks, logo and Share.
+        (Control::LeftStick, Binding::button(15)),
+        (Control::RightStick, Binding::button(16)),
+        (Control::Guide, Binding::button(8)),
+        (Control::Misc1, Binding::button(17)),
     ]
     .into_iter()
     .collect();
@@ -716,7 +721,8 @@ fn a_capture_of_every_control_writes_every_field() {
              leftshoulder:b9,rightshoulder:b10,lefttrigger:+a4,righttrigger:+a5,\
              dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,-righty:b11,\
              +righty:b12,-rightx:b13,+rightx:b14,-lefty:-a1,+lefty:+a1,\
-             -leftx:-a0,+leftx:+a0,platform:Linux,"
+             -leftx:-a0,+leftx:+a0,leftstick:b15,rightstick:b16,guide:b8,\
+             misc1:b17,platform:Linux,"
         )
     );
     let (_, _, fields) = parse_line(&built).expect("parse");

@@ -28,6 +28,30 @@ fn key_of(line: &str) -> &str {
         .expect("split always yields one part")
 }
 
+/// The controls RetroArch has a key for, in canonical order.
+fn keyed() -> impl Iterator<Item = Control> {
+    CANONICAL_ORDER
+        .into_iter()
+        .filter(|control| control.retroarch_key().is_some())
+}
+
+fn key_for(control: Control) -> &'static str {
+    control.retroarch_key().expect("a keyed control")
+}
+
+#[test]
+fn share_writes_nothing_unless_a_layout_names_a_key_for_it() {
+    let captured = bindings(&[(Control::Misc1, Binding::button(9))]);
+    assert!(lines(&captured, &BTreeMap::new()).is_empty());
+    assert_eq!(
+        lines(
+            &captured,
+            &overrides(&[(Control::Misc1, "input_screenshot_btn")])
+        ),
+        ["input_screenshot_btn = \"9\""]
+    );
+}
+
 #[test]
 fn an_empty_capture_writes_no_lines_at_all() {
     assert!(lines(&BTreeMap::new(), &BTreeMap::new()).is_empty());
@@ -50,11 +74,11 @@ fn a_control_that_was_not_captured_leaves_no_trace_in_the_output() {
         &BTreeMap::new(),
     );
     assert_eq!(out.len(), 1);
-    for control in CANONICAL_ORDER {
+    for control in keyed() {
         if control == Control::A {
             continue;
         }
-        let key = control.retroarch_key();
+        let key = key_for(control);
         assert!(
             !out.iter().any(|line| key_of(line) == key),
             "{key} was written for a control nobody pressed"
@@ -63,18 +87,19 @@ fn a_control_that_was_not_captured_leaves_no_trace_in_the_output() {
 }
 
 #[test]
-fn all_eighteen_controls_each_write_one_line() {
+fn every_control_with_a_retropad_button_writes_one_line() {
     let captured: Vec<(Control, Binding)> = CANONICAL_ORDER
         .iter()
         .enumerate()
         .map(|(index, control)| (*control, Binding::button(index as i32)))
         .collect();
     let out = lines(&bindings(&captured), &BTreeMap::new());
-    assert_eq!(out.len(), CANONICAL_ORDER.len(), "a control went missing");
+    assert_eq!(out.len(), keyed().count(), "a control went missing");
     let expected: Vec<String> = CANONICAL_ORDER
         .iter()
         .enumerate()
-        .map(|(index, control)| format!("{} = \"{index}\"", control.retroarch_key()))
+        .filter(|(_, control)| control.retroarch_key().is_some())
+        .map(|(index, control)| format!("{} = \"{index}\"", key_for(*control)))
         .collect();
     assert_eq!(out, expected);
 }
@@ -87,10 +112,7 @@ fn output_order_is_canonical_whatever_order_the_capture_was_built_in() {
     }
     let out = lines(&reversed, &BTreeMap::new());
     let written: Vec<&str> = out.iter().map(|line| key_of(line)).collect();
-    let expected: Vec<&str> = CANONICAL_ORDER
-        .iter()
-        .map(|control| control.retroarch_key())
-        .collect();
+    let expected: Vec<&str> = keyed().map(key_for).collect();
     assert_eq!(written, expected);
 }
 
@@ -180,14 +202,14 @@ fn an_empty_override_falls_back_to_the_canonical_key() {
 
 #[test]
 fn an_empty_override_falls_back_for_every_control_not_just_the_face_buttons() {
-    for control in CANONICAL_ORDER {
+    for control in keyed() {
         let out = lines(
             &bindings(&[(control, Binding::button(4))]),
             &overrides(&[(control, "")]),
         );
         assert_eq!(
             out,
-            [format!("{} = \"4\"", control.retroarch_key())],
+            [format!("{} = \"4\"", key_for(control))],
             "{control} lost its key to an empty override"
         );
     }
@@ -335,12 +357,12 @@ fn axis_zero_is_where_the_strtoull_misparse_actually_bites() {
 
 #[test]
 fn every_control_puts_an_axis_binding_under_an_axis_key() {
-    for control in CANONICAL_ORDER {
+    for control in keyed() {
         let out = lines(
             &bindings(&[(control, Binding::axis(1, -1))]),
             &BTreeMap::new(),
         );
-        let key = control.retroarch_key().replace("_btn", "_axis");
+        let key = key_for(control).replace("_btn", "_axis");
         assert_eq!(out, [format!("{key} = \"-1\"")], "{control} kept _btn");
         assert!(
             !out[0].contains("_btn"),

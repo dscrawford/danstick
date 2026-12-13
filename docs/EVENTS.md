@@ -442,6 +442,15 @@ end is its trigger. The
 pad's own controls (`focus`, `native`) carry both the same way, so a pad
 walked before the generic layout had sticks is heard on both.
 
+**The `xboxseries` walk asks for everything on the pad.** After the generic
+walk's buttons and sticks it asks `guide`, `misc1` (Share), and the stick
+clicks `leftstick` and `rightstick`; these four are controls like any other
+for `bind`, `forget` and SDL's mapping. A 360 clone drives the clicks and
+`guide` from a walk that names them, and carries the pad's own codes across
+where it does not. A 360 pad has no Share, so a 360 clone says nothing for
+`misc1`, and RetroArch has no key for it unless the layout names one. An Xbox
+pad's own walk stays the generic one; only a console that asks gets this.
+
 ## Mapping, choosing a layout, and calibrating without a session
 
 `map`, `choose_layout`, `choose_scope`, `map_for_game` and `calibrate` are legal
