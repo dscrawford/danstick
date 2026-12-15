@@ -451,6 +451,12 @@ where it does not. A 360 pad has no Share, so a 360 clone says nothing for
 `misc1`, and RetroArch has no key for it unless the layout names one. An Xbox
 pad's own walk stays the generic one; only a console that asks gets this.
 
+**The `ps4` walk asks for the same, plus the touchpad.** Its labels are the
+PlayStation's own (Cross, Circle, Square, Triangle, Share / Create, Options,
+PS button), `misc1` is the DualSense's mute, and `touchpad` is the pad pressed
+as a button. A 360 clone and RetroArch say nothing for `touchpad`, as for
+`misc1`.
+
 ## Mapping, choosing a layout, and calibrating without a session
 
 `map`, `choose_layout`, `choose_scope`, `map_for_game` and `calibrate` are legal

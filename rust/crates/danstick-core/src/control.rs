@@ -39,10 +39,12 @@ pub enum Control {
     Guide,
     /// SDL's first miscellaneous button: the Xbox Series pad's Share.
     Misc1,
+    /// A DualShock 4 or DualSense touchpad pressed as a button.
+    Touchpad,
 }
 
 /// Every control in mapping order: appended to, never reordered.
-pub const CANONICAL_ORDER: [Control; 26] = [
+pub const CANONICAL_ORDER: [Control; 27] = [
     Control::A,
     Control::B,
     Control::X,
@@ -69,11 +71,12 @@ pub const CANONICAL_ORDER: [Control; 26] = [
     Control::RightStick,
     Control::Guide,
     Control::Misc1,
+    Control::Touchpad,
 ];
 
 impl Control {
     /// Every control, in mapping order.
-    pub const ALL: [Control; 26] = CANONICAL_ORDER;
+    pub const ALL: [Control; 27] = CANONICAL_ORDER;
 
     /// danstick's name for this control (used in profiles, layouts, wire protocol).
     pub const fn as_str(self) -> &'static str {
@@ -104,6 +107,7 @@ impl Control {
             Control::RightStick => "rightstick",
             Control::Guide => "guide",
             Control::Misc1 => "misc1",
+            Control::Touchpad => "touchpad",
         }
     }
 
@@ -136,6 +140,7 @@ impl Control {
             Control::RightStick => "rightstick",
             Control::Guide => "guide",
             Control::Misc1 => "misc1",
+            Control::Touchpad => "touchpad",
         }
     }
 
@@ -168,7 +173,7 @@ impl Control {
             Control::LeftStick => "input_l3_btn",
             Control::RightStick => "input_r3_btn",
             Control::Guide => "input_menu_toggle_btn",
-            Control::Misc1 => return None,
+            Control::Misc1 | Control::Touchpad => return None,
         })
     }
 }

@@ -1980,5 +1980,286 @@
     }
    ]
   }
+ },
+ {
+  "in": "ps4",
+  "out": {
+   "controls": [
+    {
+     "canonical": "a",
+     "kind": "button",
+     "label": "Cross (bottom)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.72,
+     "y": 0.52
+    },
+    {
+     "canonical": "b",
+     "kind": "button",
+     "label": "Circle (right)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.78,
+     "y": 0.42
+    },
+    {
+     "canonical": "x",
+     "kind": "button",
+     "label": "Square (left)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.66,
+     "y": 0.42
+    },
+    {
+     "canonical": "y",
+     "kind": "button",
+     "label": "Triangle (top)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.72,
+     "y": 0.32
+    },
+    {
+     "canonical": "dpup",
+     "kind": "dpad",
+     "label": "D-pad up",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.28,
+     "y": 0.36
+    },
+    {
+     "canonical": "dpdown",
+     "kind": "dpad",
+     "label": "D-pad down",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.28,
+     "y": 0.52
+    },
+    {
+     "canonical": "dpleft",
+     "kind": "dpad",
+     "label": "D-pad left",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.23,
+     "y": 0.44
+    },
+    {
+     "canonical": "dpright",
+     "kind": "dpad",
+     "label": "D-pad right",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.33,
+     "y": 0.44
+    },
+    {
+     "canonical": "back",
+     "kind": "button",
+     "label": "Share / Create",
+     "radius": 0.035,
+     "retroarch": "",
+     "x": 0.45,
+     "y": 0.44
+    },
+    {
+     "canonical": "start",
+     "kind": "button",
+     "label": "Options",
+     "radius": 0.035,
+     "retroarch": "",
+     "x": 0.55,
+     "y": 0.44
+    },
+    {
+     "canonical": "leftshoulder",
+     "kind": "shoulder",
+     "label": "L1",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.26,
+     "y": 0.2
+    },
+    {
+     "canonical": "rightshoulder",
+     "kind": "shoulder",
+     "label": "R1",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.74,
+     "y": 0.2
+    },
+    {
+     "canonical": "lefttrigger",
+     "kind": "shoulder",
+     "label": "L2",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.34,
+     "y": 0.12
+    },
+    {
+     "canonical": "righttrigger",
+     "kind": "shoulder",
+     "label": "R2",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.66,
+     "y": 0.12
+    },
+    {
+     "canonical": "leftstick_up",
+     "kind": "stick",
+     "label": "Left stick up",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.28,
+     "y": 0.63
+    },
+    {
+     "canonical": "leftstick_down",
+     "kind": "stick",
+     "label": "Left stick down",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.28,
+     "y": 0.77
+    },
+    {
+     "canonical": "leftstick_left",
+     "kind": "stick",
+     "label": "Left stick left",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.21,
+     "y": 0.7
+    },
+    {
+     "canonical": "leftstick_right",
+     "kind": "stick",
+     "label": "Left stick right",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.35,
+     "y": 0.7
+    },
+    {
+     "canonical": "rightstick_up",
+     "kind": "stick",
+     "label": "Right stick up",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.72,
+     "y": 0.63
+    },
+    {
+     "canonical": "rightstick_down",
+     "kind": "stick",
+     "label": "Right stick down",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.72,
+     "y": 0.77
+    },
+    {
+     "canonical": "rightstick_left",
+     "kind": "stick",
+     "label": "Right stick left",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.65,
+     "y": 0.7
+    },
+    {
+     "canonical": "rightstick_right",
+     "kind": "stick",
+     "label": "Right stick right",
+     "radius": 0.032,
+     "retroarch": "",
+     "x": 0.79,
+     "y": 0.7
+    },
+    {
+     "canonical": "leftstick",
+     "kind": "button",
+     "label": "L3 (left stick press)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.28,
+     "y": 0.7
+    },
+    {
+     "canonical": "rightstick",
+     "kind": "button",
+     "label": "R3 (right stick press)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.72,
+     "y": 0.7
+    },
+    {
+     "canonical": "guide",
+     "kind": "button",
+     "label": "PS button",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.5,
+     "y": 0.56
+    },
+    {
+     "canonical": "touchpad",
+     "kind": "button",
+     "label": "Touchpad press",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.5,
+     "y": 0.34
+    },
+    {
+     "canonical": "misc1",
+     "kind": "button",
+     "label": "Mute (DualSense only)",
+     "radius": 0.045,
+     "retroarch": "",
+     "x": 0.5,
+     "y": 0.64
+    }
+   ],
+   "id": "ps4",
+   "image": "",
+   "label": "PlayStation 4 / 5",
+   "shapes": [
+    {
+     "kind": "rect",
+     "points": [
+      0.18,
+      0.3,
+      0.64,
+      0.34
+     ],
+     "radius": 0.16
+    },
+    {
+     "kind": "circle",
+     "points": [
+      0.28,
+      0.7
+     ],
+     "radius": 0.13
+    },
+    {
+     "kind": "circle",
+     "points": [
+      0.72,
+      0.7
+     ],
+     "radius": 0.13
+    }
+   ]
+  }
  }
 ]

@@ -58,6 +58,7 @@ fn what_was_added_after_the_python_is_the_left_stick_then_the_xbox_extras() {
             "rightstick",
             "guide",
             "misc1",
+            "touchpad",
         ]
     );
 }
@@ -79,7 +80,7 @@ fn canonical_order_is_a_permutation_of_every_control() {
     assert_eq!(ordered, all);
     assert_eq!(
         ordered.len(),
-        26,
+        27,
         "a control missing from the order is never written out"
     );
     for control in Control::ALL {
@@ -168,7 +169,7 @@ fn sdl_field_is_total_and_injective() {
             panic!("{control} and {other} both write the SDL field {field:?}");
         }
     }
-    assert_eq!(seen.len(), 26);
+    assert_eq!(seen.len(), 27);
 }
 
 #[test]
@@ -176,7 +177,10 @@ fn retroarch_key_is_injective_and_missing_only_where_the_retropad_has_no_button(
     let mut seen: BTreeMap<&str, Control> = BTreeMap::new();
     for control in Control::ALL {
         let Some(key) = control.retroarch_key() else {
-            assert_eq!(control, Control::Misc1, "{control} has no RetroArch key");
+            assert!(
+                matches!(control, Control::Misc1 | Control::Touchpad),
+                "{control} has no RetroArch key"
+            );
             continue;
         };
         assert!(
