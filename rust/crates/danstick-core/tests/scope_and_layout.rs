@@ -553,9 +553,9 @@ fn every_canonical_name_in_every_layout_is_spellable_by_both_consumers() {
                 "{} / {control} has no SDL field",
                 layout.id
             );
-            // Share has no RetroPad button; a layout that wants it there names a key.
+            // Share, mute and the touchpad have no RetroPad button; a layout that wants one names a key.
             assert!(
-                control == Control::Misc1
+                matches!(control, Control::Misc1 | Control::Touchpad)
                     || layout.retroarch_keys().contains_key(&control)
                     || control.retroarch_key().is_some(),
                 "{} / {control} has no RetroArch key",
@@ -572,6 +572,10 @@ fn no_two_controls_on_one_console_end_up_under_the_same_retroarch_key() {
         let mut seen = BTreeSet::new();
         for control in layout.order() {
             let key = effective_key(&overrides, control);
+            // A control with no key writes no line, so it can't collide.
+            if key.is_empty() {
+                continue;
+            }
             assert!(
                 seen.insert(key.clone()),
                 "{}: {control} collides on {key}",
@@ -682,7 +686,8 @@ fn consoles_preserves_catalogue_order() {
             "switch",
             "wiiu",
             "genesis",
-            "xboxseries"
+            "xboxseries",
+            "ps4"
         ]
     );
 }
@@ -1171,7 +1176,15 @@ fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_four_more()
         .collect();
     assert_eq!(
         with_right,
-        ["generic", "n64", "gamecube", "switch", "wiiu", "xboxseries"]
+        [
+            "generic",
+            "n64",
+            "gamecube",
+            "switch",
+            "wiiu",
+            "xboxseries",
+            "ps4"
+        ]
     );
     // Which of the two it is, is in the label and nowhere else.
     for (id, word) in [
@@ -1181,6 +1194,7 @@ fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_four_more()
         ("switch", "Right stick up"),
         ("wiiu", "Right stick up"),
         ("xboxseries", "Right stick up"),
+        ("ps4", "Right stick up"),
     ] {
         let label = layout::get(id)
             .controls
@@ -1199,7 +1213,15 @@ fn every_pad_with_an_analog_stick_asks_about_all_four_of_its_halves() {
         .collect();
     assert_eq!(
         with_left,
-        ["generic", "n64", "gamecube", "switch", "wiiu", "xboxseries"]
+        [
+            "generic",
+            "n64",
+            "gamecube",
+            "switch",
+            "wiiu",
+            "xboxseries",
+            "ps4"
+        ]
     );
     for id in &with_left {
         let order = layout::get(id).order();
@@ -1344,10 +1366,25 @@ fn a_layout_naming_a_control_the_vocabulary_does_not_have_is_rejected() {
 #[test]
 fn the_xbox_series_walk_asks_for_every_button_on_the_pad() {
     let order = layout::get("xboxseries").order();
-    assert_eq!(order.len(), Control::ALL.len(), "a Series pad has all 26");
+    assert_eq!(
+        order.len(),
+        Control::ALL.len() - 1,
+        "a Series pad has all but a touchpad"
+    );
     for control in Control::ALL {
-        assert!(order.contains(&control), "xboxseries is missing {control}");
+        if control != Control::Touchpad {
+            assert!(order.contains(&control), "xboxseries is missing {control}");
+        }
     }
     // An Xbox pad's own walk stays the generic one: only the console asks for this.
     assert_eq!(layout::for_icon("xbox").id, layout::default_id());
+}
+
+#[test]
+fn the_ps4_walk_asks_for_every_button_on_the_pad() {
+    let order = layout::get("ps4").order();
+    assert_eq!(order.len(), Control::ALL.len(), "a DualSense has all 27");
+    for control in Control::ALL {
+        assert!(order.contains(&control), "ps4 is missing {control}");
+    }
 }

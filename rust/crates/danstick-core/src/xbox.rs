@@ -544,7 +544,7 @@ impl Translator {
             Control::Guide => (EV_KEY, 0x13C, digital(control)),
             Control::LeftStick => (EV_KEY, 0x13D, digital(control)),
             Control::RightStick => (EV_KEY, 0x13E, digital(control)),
-            Control::Misc1 => return None,
+            Control::Misc1 | Control::Touchpad => return None,
         })
     }
 
@@ -717,6 +717,14 @@ mod tests {
             Vec::new(),
             "a second axis was driving the clone's left stick"
         );
+    }
+
+    #[test]
+    fn a_walked_touchpad_presses_nothing_on_the_clone() {
+        let mut bindings = BTreeMap::new();
+        bindings.insert(Control::Touchpad, Binding::button(0));
+        let mut t = Translator::new(&[0x120], &BTreeMap::new(), &bindings, &BTreeMap::new());
+        assert!(t.translate(EV_KEY, 0x120, 1).is_empty());
     }
 
     /// Both sticks as a generic walk captures them: each direction a half of one axis.

@@ -9,7 +9,8 @@
     "switch",
     "wiiu",
     "genesis",
-    "xboxseries"
+    "xboxseries",
+    "ps4"
   ],
   "default": "generic",
   "cores": {

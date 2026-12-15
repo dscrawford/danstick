@@ -1,0 +1,222 @@
+{
+  "id": "ps4",
+  "label": "PlayStation 4 / 5",
+  "shapes": [
+    {
+      "kind": "rect",
+      "points": [
+        0.18,
+        0.3,
+        0.64,
+        0.34
+      ],
+      "radius": 0.16
+    },
+    {
+      "kind": "circle",
+      "points": [
+        0.28,
+        0.7
+      ],
+      "radius": 0.13
+    },
+    {
+      "kind": "circle",
+      "points": [
+        0.72,
+        0.7
+      ],
+      "radius": 0.13
+    }
+  ],
+  "controls": [
+    {
+      "canonical": "a",
+      "label": "Cross (bottom)",
+      "x": 0.72,
+      "y": 0.52
+    },
+    {
+      "canonical": "b",
+      "label": "Circle (right)",
+      "x": 0.78,
+      "y": 0.42
+    },
+    {
+      "canonical": "x",
+      "label": "Square (left)",
+      "x": 0.66,
+      "y": 0.42
+    },
+    {
+      "canonical": "y",
+      "label": "Triangle (top)",
+      "x": 0.72,
+      "y": 0.32
+    },
+    {
+      "canonical": "dpup",
+      "label": "D-pad up",
+      "x": 0.28,
+      "y": 0.36,
+      "kind": "dpad"
+    },
+    {
+      "canonical": "dpdown",
+      "label": "D-pad down",
+      "x": 0.28,
+      "y": 0.52,
+      "kind": "dpad"
+    },
+    {
+      "canonical": "dpleft",
+      "label": "D-pad left",
+      "x": 0.23,
+      "y": 0.44,
+      "kind": "dpad"
+    },
+    {
+      "canonical": "dpright",
+      "label": "D-pad right",
+      "x": 0.33,
+      "y": 0.44,
+      "kind": "dpad"
+    },
+    {
+      "canonical": "back",
+      "label": "Share / Create",
+      "x": 0.45,
+      "y": 0.44,
+      "radius": 0.035
+    },
+    {
+      "canonical": "start",
+      "label": "Options",
+      "x": 0.55,
+      "y": 0.44,
+      "radius": 0.035
+    },
+    {
+      "canonical": "leftshoulder",
+      "label": "L1",
+      "x": 0.26,
+      "y": 0.2,
+      "kind": "shoulder"
+    },
+    {
+      "canonical": "rightshoulder",
+      "label": "R1",
+      "x": 0.74,
+      "y": 0.2,
+      "kind": "shoulder"
+    },
+    {
+      "canonical": "lefttrigger",
+      "label": "L2",
+      "x": 0.34,
+      "y": 0.12,
+      "kind": "shoulder"
+    },
+    {
+      "canonical": "righttrigger",
+      "label": "R2",
+      "x": 0.66,
+      "y": 0.12,
+      "kind": "shoulder"
+    },
+    {
+      "canonical": "leftstick_up",
+      "label": "Left stick up",
+      "x": 0.28,
+      "y": 0.63,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "leftstick_down",
+      "label": "Left stick down",
+      "x": 0.28,
+      "y": 0.77,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "leftstick_left",
+      "label": "Left stick left",
+      "x": 0.21,
+      "y": 0.7,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "leftstick_right",
+      "label": "Left stick right",
+      "x": 0.35,
+      "y": 0.7,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "rightstick_up",
+      "label": "Right stick up",
+      "x": 0.72,
+      "y": 0.63,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "rightstick_down",
+      "label": "Right stick down",
+      "x": 0.72,
+      "y": 0.77,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "rightstick_left",
+      "label": "Right stick left",
+      "x": 0.65,
+      "y": 0.7,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "rightstick_right",
+      "label": "Right stick right",
+      "x": 0.79,
+      "y": 0.7,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "leftstick",
+      "label": "L3 (left stick press)",
+      "x": 0.28,
+      "y": 0.7
+    },
+    {
+      "canonical": "rightstick",
+      "label": "R3 (right stick press)",
+      "x": 0.72,
+      "y": 0.7
+    },
+    {
+      "canonical": "guide",
+      "label": "PS button",
+      "x": 0.5,
+      "y": 0.56
+    },
+    {
+      "canonical": "touchpad",
+      "label": "Touchpad press",
+      "x": 0.5,
+      "y": 0.34
+    },
+    {
+      "canonical": "misc1",
+      "label": "Mute (DualSense only)",
+      "x": 0.5,
+      "y": 0.64
+    }
+  ]
+}
