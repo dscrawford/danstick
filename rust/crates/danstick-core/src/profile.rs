@@ -876,7 +876,7 @@ mod tests {
         let mapping = Mapping::from_value(&serde_json::json!({
             "buttons": {
                 "a": {"kind": "button", "index": 1},
-                "guide": {"kind": "button", "index": 2},
+                "paddle1": {"kind": "button", "index": 2},
             }
         }));
         assert_eq!(mapping.buttons.len(), 2, "kept on disk");

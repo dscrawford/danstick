@@ -79,6 +79,9 @@ pub fn bindings() -> BTreeMap<Control, Binding> {
         button(Control::RightShoulder, 5),
         button(Control::Back, 6),
         button(Control::Start, 7),
+        button(Control::Guide, 8),
+        button(Control::LeftStick, 9),
+        button(Control::RightStick, 10),
         (Control::LeftTrigger, Binding::axis(2, 1)),
         (Control::RightTrigger, Binding::axis(5, 1)),
         (Control::DpadUp, Binding::hat(0, 1)),
@@ -291,10 +294,9 @@ impl Translator {
                     0x139 => Some(Control::RightTrigger),
                     0x13A => Some(Control::Back),
                     0x13B => Some(Control::Start),
-                    0x13C..=0x13E => {
-                        out.carried_keys.insert(code);
-                        None
-                    }
+                    0x13C => Some(Control::Guide),
+                    0x13D => Some(Control::LeftStick),
+                    0x13E => Some(Control::RightStick),
                     _ => None,
                 };
                 if let Some(control) = control {
@@ -378,8 +380,13 @@ impl Translator {
             }
         }
         // What no capture covers rides across by code where the source has it.
-        for &code in keys {
-            if (0x13C..=0x13E).contains(&code) && !out.keys.contains_key(&code) {
+        let named: BTreeSet<Control> = out.keys.values().flatten().copied().collect();
+        for (code, control) in [
+            (0x13C, Control::Guide),
+            (0x13D, Control::LeftStick),
+            (0x13E, Control::RightStick),
+        ] {
+            if keys.contains(&code) && !out.keys.contains_key(&code) && !named.contains(&control) {
                 out.carried_keys.insert(code);
             }
         }
@@ -464,8 +471,9 @@ impl Translator {
             _ => {}
         }
         for control in touched {
-            let (kind, code, value) = self.output_for(control);
-            self.push(&mut out, kind, code, value);
+            if let Some((kind, code, value)) = self.output_for(control) {
+                self.push(&mut out, kind, code, value);
+            }
         }
         out
     }
@@ -477,13 +485,14 @@ impl Translator {
             .unwrap_or(0.0)
     }
 
-    /// What the clone's element for `control` reads now, from every control that feeds it.
-    fn output_for(&self, control: Control) -> (u16, u16, i32) {
+    /// What the clone's element for `control` reads now, from every control that feeds it;
+    /// None for a control a 360 pad does not have.
+    fn output_for(&self, control: Control) -> Option<(u16, u16, i32)> {
         let digital = |c: Control| i32::from(self.at(c) > 0.5);
         let stick = |neg: Control, pos: Control| {
             ((self.at(pos) - self.at(neg)) * f64::from(STICK_MAX)).round() as i32
         };
-        match control {
+        Some(match control {
             Control::A => (EV_KEY, 0x130, digital(control)),
             Control::B => (EV_KEY, 0x131, digital(control)),
             Control::X => (EV_KEY, 0x133, digital(control)),
@@ -532,7 +541,11 @@ impl Translator {
                 ABS_Y,
                 stick(Control::LeftStickUp, Control::LeftStickDown),
             ),
-        }
+            Control::Guide => (EV_KEY, 0x13C, digital(control)),
+            Control::LeftStick => (EV_KEY, 0x13D, digital(control)),
+            Control::RightStick => (EV_KEY, 0x13E, digital(control)),
+            Control::Misc1 => return None,
+        })
     }
 
     fn push(&mut self, out: &mut Vec<Out>, kind: u16, code: u16, value: i32) {
@@ -583,8 +596,9 @@ impl Translator {
         let mut out = Vec::new();
         for control in held {
             self.pressed.remove(&control);
-            let (kind, code, value) = self.output_for(control);
-            self.push(&mut out, kind, code, value);
+            if let Some((kind, code, value)) = self.output_for(control) {
+                self.push(&mut out, kind, code, value);
+            }
         }
         let carried: Vec<u16> = self.carried_keys.iter().copied().collect();
         for code in carried {

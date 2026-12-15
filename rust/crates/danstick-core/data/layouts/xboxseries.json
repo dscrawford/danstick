@@ -1,0 +1,221 @@
+{
+  "id": "xboxseries",
+  "label": "Xbox Series",
+  "console_label": "Xbox",
+  "shapes": [
+    {
+      "kind": "rect",
+      "points": [
+        0.18,
+        0.24,
+        0.64,
+        0.32
+      ],
+      "radius": 0.16
+    },
+    {
+      "kind": "circle",
+      "points": [
+        0.3,
+        0.66
+      ],
+      "radius": 0.13
+    },
+    {
+      "kind": "circle",
+      "points": [
+        0.7,
+        0.66
+      ],
+      "radius": 0.13
+    }
+  ],
+  "controls": [
+    {
+      "canonical": "a",
+      "label": "A (bottom)",
+      "x": 0.72,
+      "y": 0.46
+    },
+    {
+      "canonical": "b",
+      "label": "B (right)",
+      "x": 0.78,
+      "y": 0.38
+    },
+    {
+      "canonical": "x",
+      "label": "X (left)",
+      "x": 0.66,
+      "y": 0.38
+    },
+    {
+      "canonical": "y",
+      "label": "Y (top)",
+      "x": 0.72,
+      "y": 0.3
+    },
+    {
+      "canonical": "dpup",
+      "label": "D-pad up",
+      "x": 0.38,
+      "y": 0.58,
+      "kind": "dpad"
+    },
+    {
+      "canonical": "dpdown",
+      "label": "D-pad down",
+      "x": 0.38,
+      "y": 0.72,
+      "kind": "dpad"
+    },
+    {
+      "canonical": "dpleft",
+      "label": "D-pad left",
+      "x": 0.33,
+      "y": 0.65,
+      "kind": "dpad"
+    },
+    {
+      "canonical": "dpright",
+      "label": "D-pad right",
+      "x": 0.43,
+      "y": 0.65,
+      "kind": "dpad"
+    },
+    {
+      "canonical": "back",
+      "label": "View",
+      "x": 0.43,
+      "y": 0.38,
+      "radius": 0.03
+    },
+    {
+      "canonical": "start",
+      "label": "Menu",
+      "x": 0.57,
+      "y": 0.38,
+      "radius": 0.03
+    },
+    {
+      "canonical": "guide",
+      "label": "Xbox button",
+      "x": 0.5,
+      "y": 0.26,
+      "radius": 0.04
+    },
+    {
+      "canonical": "misc1",
+      "label": "Share",
+      "x": 0.5,
+      "y": 0.46,
+      "radius": 0.025
+    },
+    {
+      "canonical": "leftshoulder",
+      "label": "LB",
+      "x": 0.26,
+      "y": 0.18,
+      "kind": "shoulder"
+    },
+    {
+      "canonical": "rightshoulder",
+      "label": "RB",
+      "x": 0.74,
+      "y": 0.18,
+      "kind": "shoulder"
+    },
+    {
+      "canonical": "lefttrigger",
+      "label": "LT",
+      "x": 0.3,
+      "y": 0.1,
+      "kind": "shoulder"
+    },
+    {
+      "canonical": "righttrigger",
+      "label": "RT",
+      "x": 0.7,
+      "y": 0.1,
+      "kind": "shoulder"
+    },
+    {
+      "canonical": "leftstick_up",
+      "label": "Left stick up",
+      "x": 0.28,
+      "y": 0.31,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "leftstick_down",
+      "label": "Left stick down",
+      "x": 0.28,
+      "y": 0.45,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "leftstick_left",
+      "label": "Left stick left",
+      "x": 0.21,
+      "y": 0.38,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "leftstick_right",
+      "label": "Left stick right",
+      "x": 0.35,
+      "y": 0.38,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "rightstick_up",
+      "label": "Right stick up",
+      "x": 0.62,
+      "y": 0.58,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "rightstick_down",
+      "label": "Right stick down",
+      "x": 0.62,
+      "y": 0.72,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "rightstick_left",
+      "label": "Right stick left",
+      "x": 0.55,
+      "y": 0.65,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "rightstick_right",
+      "label": "Right stick right",
+      "x": 0.69,
+      "y": 0.65,
+      "kind": "stick",
+      "radius": 0.032
+    },
+    {
+      "canonical": "leftstick",
+      "label": "Left stick press (L3)",
+      "x": 0.28,
+      "y": 0.38,
+      "radius": 0.03
+    },
+    {
+      "canonical": "rightstick",
+      "label": "Right stick press (R3)",
+      "x": 0.62,
+      "y": 0.65,
+      "radius": 0.03
+    }
+  ]
+}

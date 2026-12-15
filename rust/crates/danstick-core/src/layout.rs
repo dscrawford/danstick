@@ -87,6 +87,10 @@ const LAYOUT_FILES: &[(&str, &str)] = &[
     ("switch", include_str!("../data/layouts/switch.json")),
     ("wiiu", include_str!("../data/layouts/wiiu.json")),
     ("genesis", include_str!("../data/layouts/genesis.json")),
+    (
+        "xboxseries",
+        include_str!("../data/layouts/xboxseries.json"),
+    ),
 ];
 
 struct Catalogue {
@@ -450,7 +454,7 @@ mod tests {
         for layout in all() {
             for control in layout.order() {
                 assert!(!control.sdl_field().is_empty());
-                assert!(!control.retroarch_key().is_empty());
+                assert!(control.retroarch_key().is_none_or(|key| !key.is_empty()));
             }
         }
     }

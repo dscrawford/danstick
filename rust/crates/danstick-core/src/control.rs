@@ -32,10 +32,17 @@ pub enum Control {
     LeftStickDown,
     LeftStickLeft,
     LeftStickRight,
+    /// Pressing a stick in: L3 and R3.
+    LeftStick,
+    RightStick,
+    /// The pad's own logo button.
+    Guide,
+    /// SDL's first miscellaneous button: the Xbox Series pad's Share.
+    Misc1,
 }
 
 /// Every control in mapping order: appended to, never reordered.
-pub const CANONICAL_ORDER: [Control; 22] = [
+pub const CANONICAL_ORDER: [Control; 26] = [
     Control::A,
     Control::B,
     Control::X,
@@ -58,11 +65,15 @@ pub const CANONICAL_ORDER: [Control; 22] = [
     Control::LeftStickDown,
     Control::LeftStickLeft,
     Control::LeftStickRight,
+    Control::LeftStick,
+    Control::RightStick,
+    Control::Guide,
+    Control::Misc1,
 ];
 
 impl Control {
     /// Every control, in mapping order.
-    pub const ALL: [Control; 22] = CANONICAL_ORDER;
+    pub const ALL: [Control; 26] = CANONICAL_ORDER;
 
     /// danstick's name for this control (used in profiles, layouts, wire protocol).
     pub const fn as_str(self) -> &'static str {
@@ -89,6 +100,10 @@ impl Control {
             Control::LeftStickDown => "leftstick_down",
             Control::LeftStickLeft => "leftstick_left",
             Control::LeftStickRight => "leftstick_right",
+            Control::LeftStick => "leftstick",
+            Control::RightStick => "rightstick",
+            Control::Guide => "guide",
+            Control::Misc1 => "misc1",
         }
     }
 
@@ -117,12 +132,17 @@ impl Control {
             Control::LeftStickDown => "+lefty",
             Control::LeftStickLeft => "-leftx",
             Control::LeftStickRight => "+leftx",
+            Control::LeftStick => "leftstick",
+            Control::RightStick => "rightstick",
+            Control::Guide => "guide",
+            Control::Misc1 => "misc1",
         }
     }
 
     /// RetroArch autoconfig key: a/b are swapped vs SDL (Nintendo button positions).
-    pub const fn retroarch_key(self) -> &'static str {
-        match self {
+    /// None where the RetroPad has nothing to put it on.
+    pub const fn retroarch_key(self) -> Option<&'static str> {
+        Some(match self {
             Control::A => "input_b_btn",
             Control::B => "input_a_btn",
             Control::X => "input_y_btn",
@@ -145,7 +165,11 @@ impl Control {
             Control::LeftStickDown => "input_l_y_plus_btn",
             Control::LeftStickLeft => "input_l_x_minus_btn",
             Control::LeftStickRight => "input_l_x_plus_btn",
-        }
+            Control::LeftStick => "input_l3_btn",
+            Control::RightStick => "input_r3_btn",
+            Control::Guide => "input_menu_toggle_btn",
+            Control::Misc1 => return None,
+        })
     }
 }
 
@@ -214,7 +238,10 @@ mod tests {
 
     #[test]
     fn retroarch_keys_are_unique() {
-        let mut keys: Vec<&str> = Control::ALL.iter().map(|c| c.retroarch_key()).collect();
+        let mut keys: Vec<&str> = Control::ALL
+            .iter()
+            .filter_map(|c| c.retroarch_key())
+            .collect();
         keys.sort_unstable();
         let before = keys.len();
         keys.dedup();
@@ -232,7 +259,7 @@ mod tests {
 
     #[test]
     fn unknown_names_are_rejected_rather_than_guessed() {
-        assert!("guide".parse::<Control>().is_err());
+        assert!("paddle1".parse::<Control>().is_err());
         assert!("".parse::<Control>().is_err());
         assert!(
             "A".parse::<Control>().is_err(),
@@ -242,20 +269,23 @@ mod tests {
 
     #[test]
     fn retroarch_and_sdl_disagree_about_a_and_b_deliberately() {
-        assert_eq!(Control::A.retroarch_key(), "input_b_btn");
-        assert_eq!(Control::B.retroarch_key(), "input_a_btn");
-        assert_eq!(Control::X.retroarch_key(), "input_y_btn");
-        assert_eq!(Control::Y.retroarch_key(), "input_x_btn");
+        assert_eq!(Control::A.retroarch_key(), Some("input_b_btn"));
+        assert_eq!(Control::B.retroarch_key(), Some("input_a_btn"));
+        assert_eq!(Control::X.retroarch_key(), Some("input_y_btn"));
+        assert_eq!(Control::Y.retroarch_key(), Some("input_x_btn"));
     }
 
     #[test]
     fn c_buttons_are_right_stick_halves_to_both_consumers() {
         assert_eq!(Control::RightStickUp.sdl_field(), "-righty");
         assert_eq!(Control::RightStickDown.sdl_field(), "+righty");
-        assert_eq!(Control::RightStickUp.retroarch_key(), "input_r_y_minus_btn");
+        assert_eq!(
+            Control::RightStickUp.retroarch_key(),
+            Some("input_r_y_minus_btn")
+        );
         assert_eq!(
             Control::RightStickDown.retroarch_key(),
-            "input_r_y_plus_btn"
+            Some("input_r_y_plus_btn")
         );
     }
 

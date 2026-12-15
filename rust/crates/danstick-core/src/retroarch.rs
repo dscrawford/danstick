@@ -54,7 +54,10 @@ pub fn lines(
         };
         let key = match overrides.get(&control) {
             Some(override_key) if !override_key.is_empty() => override_key.clone(),
-            _ => control.retroarch_key().to_owned(),
+            _ => match control.retroarch_key() {
+                Some(key) => key.to_owned(),
+                None => continue,
+            },
         };
         // Axis must use _axis key, not _btn (strtoull misparses signs).
         let key = if binding.kind == BindingKind::Axis {
