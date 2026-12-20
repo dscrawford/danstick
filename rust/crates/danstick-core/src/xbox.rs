@@ -6,6 +6,7 @@ use crate::binding::{Binding, BindingKind, HAT_CODES};
 use crate::capture::{ABS_HAT0X, ABS_HAT0Y, EV_ABS, EV_KEY};
 use crate::control::Control;
 use crate::sdl::AxisSpan;
+use crate::standard::Faces;
 
 pub const VENDOR: u16 = 0x045e;
 pub const PRODUCT: u16 = 0x028e;
@@ -263,6 +264,7 @@ impl Translator {
         spans: &BTreeMap<u16, AxisSpan>,
         bindings: &BTreeMap<Control, Binding>,
         extras: &BTreeMap<Control, Vec<Binding>>,
+        faces: Faces,
     ) -> Self {
         let ordered = sdl_ordered(keys);
         let mut axis_codes: Vec<u16> = spans
@@ -281,22 +283,22 @@ impl Translator {
             last: BTreeMap::new(),
         };
         if bindings.is_empty() {
-            // The kernel's convention is the 360's, code for code, except X and Y are swapped.
+            // The kernel's convention is the 360's, code for code; X and Y by the pad's family.
             for &code in keys {
-                let control = match code {
-                    0x130 => Some(Control::A),
-                    0x131 => Some(Control::B),
-                    0x133 => Some(Control::Y),
-                    0x134 => Some(Control::X),
-                    0x136 => Some(Control::LeftShoulder),
-                    0x137 => Some(Control::RightShoulder),
-                    0x138 => Some(Control::LeftTrigger),
-                    0x139 => Some(Control::RightTrigger),
-                    0x13A => Some(Control::Back),
-                    0x13B => Some(Control::Start),
-                    0x13C => Some(Control::Guide),
-                    0x13D => Some(Control::LeftStick),
-                    0x13E => Some(Control::RightStick),
+                let control = match (code, faces.control_for(code)) {
+                    (_, Some("x")) => Some(Control::X),
+                    (_, Some(_)) => Some(Control::Y),
+                    (0x130, _) => Some(Control::A),
+                    (0x131, _) => Some(Control::B),
+                    (0x136, _) => Some(Control::LeftShoulder),
+                    (0x137, _) => Some(Control::RightShoulder),
+                    (0x138, _) => Some(Control::LeftTrigger),
+                    (0x139, _) => Some(Control::RightTrigger),
+                    (0x13A, _) => Some(Control::Back),
+                    (0x13B, _) => Some(Control::Start),
+                    (0x13C, _) => Some(Control::Guide),
+                    (0x13D, _) => Some(Control::LeftStick),
+                    (0x13E, _) => Some(Control::RightStick),
                     _ => None,
                 };
                 if let Some(control) = control {
@@ -642,13 +644,57 @@ mod tests {
         bindings.insert(Control::RightStickUp, Binding::button(2));
         bindings.insert(Control::RightStickDown, Binding::button(3));
         bindings.insert(Control::LeftTrigger, Binding::axis(2, 1));
-        Translator::new(&keys, &spans, &bindings, &BTreeMap::new())
+        Translator::new(
+            &keys,
+            &spans,
+            &bindings,
+            &BTreeMap::new(),
+            Faces::Positional,
+        )
+    }
+
+    #[test]
+    fn an_uncaptured_xbox_pad_presses_x_for_x() {
+        // Sunshine's X-Box Series pad, as xpad: X on BTN_X (0x133), Y on BTN_Y (0x134).
+        let keys = [
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13A, 0x13B, 0x13C,
+        ];
+        let none = BTreeMap::new();
+        let mut t = Translator::new(
+            &keys,
+            &none,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Faces::Xpad,
+        );
+        let pressed =
+            |t: &mut Translator, code| t.translate(EV_KEY, code, 1).first().map(|o| o.code);
+        assert_eq!(pressed(&mut t, 0x133), Some(0x133), "X came out as Y");
+        assert_eq!(pressed(&mut t, 0x134), Some(0x134), "Y came out as X");
+        let mut sony = Translator::new(
+            &keys,
+            &none,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
+        assert_eq!(
+            pressed(&mut sony, 0x133),
+            Some(0x134),
+            "triangle, on top, is the 360's Y"
+        );
     }
 
     #[test]
     fn a_pad_kept_by_label_presses_the_button_its_label_names() {
         let keys = [0x130, 0x131, 0x133, 0x134];
-        let mut t = Translator::new(&keys, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new());
+        let mut t = Translator::new(
+            &keys,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
         let bottom = t.translate(EV_KEY, 0x130, 1);
         t.translate(EV_KEY, 0x130, 0);
         t.relabel(&crate::layout::label_faces("switch"));
@@ -675,7 +721,13 @@ mod tests {
         bindings.insert(Control::LeftStickDown, Binding::button(1));
         bindings.insert(Control::LeftStickLeft, Binding::button(2));
         bindings.insert(Control::LeftStickRight, Binding::button(3));
-        let mut t = Translator::new(&keys, &spans, &bindings, &BTreeMap::new());
+        let mut t = Translator::new(
+            &keys,
+            &spans,
+            &bindings,
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
 
         assert_eq!(
             t.translate(EV_KEY, 0x120, 1),
@@ -702,7 +754,7 @@ mod tests {
         let mut bindings = BTreeMap::new();
         bindings.insert(Control::LeftStickLeft, Binding::axis(2, -1));
         bindings.insert(Control::LeftStickRight, Binding::axis(2, 1));
-        let mut t = Translator::new(&[], &spans, &bindings, &BTreeMap::new());
+        let mut t = Translator::new(&[], &spans, &bindings, &BTreeMap::new(), Faces::Positional);
 
         assert_eq!(
             t.translate(EV_ABS, ABS_RX, 255),
@@ -723,7 +775,13 @@ mod tests {
     fn a_walked_touchpad_presses_nothing_on_the_clone() {
         let mut bindings = BTreeMap::new();
         bindings.insert(Control::Touchpad, Binding::button(0));
-        let mut t = Translator::new(&[0x120], &BTreeMap::new(), &bindings, &BTreeMap::new());
+        let mut t = Translator::new(
+            &[0x120],
+            &BTreeMap::new(),
+            &bindings,
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
         assert!(t.translate(EV_KEY, 0x120, 1).is_empty());
     }
 
@@ -749,7 +807,13 @@ mod tests {
             .into_iter()
             .map(|code| (code, if code == ABS_Z { trigger() } else { stick() }))
             .collect();
-        let mut t = Translator::new(&[], &spans, &walked_sticks(), &BTreeMap::new());
+        let mut t = Translator::new(
+            &[],
+            &spans,
+            &walked_sticks(),
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
         for code in [ABS_X, ABS_Y, ABS_RX, ABS_RY] {
             let part = t.translate(EV_ABS, code, 192);
             assert_eq!(part.len(), 1, "{code:#x}: {part:?}");
@@ -780,7 +844,7 @@ mod tests {
             [(ABS_X, stick()), (ABS_Y, stick())].into_iter().collect();
         let mut bindings = walked_sticks();
         bindings.insert(Control::LeftTrigger, Binding::axis(1, 1));
-        let mut t = Translator::new(&[], &spans, &bindings, &BTreeMap::new());
+        let mut t = Translator::new(&[], &spans, &bindings, &BTreeMap::new(), Faces::Positional);
         let up = t.translate(EV_ABS, ABS_Y, 0);
         assert!(
             up.contains(&Out {
@@ -836,7 +900,13 @@ mod tests {
                 (code, span)
             })
             .collect();
-        let mut t = Translator::new(&keys, &spans, &fourteen_control_walk(), &BTreeMap::new());
+        let mut t = Translator::new(
+            &keys,
+            &spans,
+            &fourteen_control_walk(),
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
         let out = t.translate(EV_ABS, ABS_RX, 32767);
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!((out[0].code, out[0].value), (ABS_RX, STICK_MAX));
@@ -864,7 +934,13 @@ mod tests {
         spans.insert(ABS_Y, stick());
         spans.insert(ABS_RX, AxisSpan::new(0, 255, 24));
         spans.insert(ABS_RY, AxisSpan::new(0, 255, 24));
-        let mut t = Translator::new(&[0x130], &spans, &buttons_only_walk(), &BTreeMap::new());
+        let mut t = Translator::new(
+            &[0x130],
+            &spans,
+            &buttons_only_walk(),
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
         assert_eq!(t.translate(EV_ABS, ABS_RX, 255), Vec::new());
         assert_eq!(t.translate(EV_ABS, ABS_RY, 255), Vec::new());
     }
@@ -878,7 +954,13 @@ mod tests {
         let mut bindings = buttons_only_walk();
         bindings.insert(Control::RightStickLeft, Binding::axis(0, -1));
         bindings.insert(Control::RightStickRight, Binding::axis(0, 1));
-        let mut t = Translator::new(&[0x130], &spans, &bindings, &BTreeMap::new());
+        let mut t = Translator::new(
+            &[0x130],
+            &spans,
+            &bindings,
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
         assert_eq!(
             t.translate(EV_ABS, ABS_RX, 255),
             Vec::new(),
@@ -899,7 +981,13 @@ mod tests {
         spans.insert(ABS_Y, stick());
         let mut bindings = BTreeMap::new();
         bindings.insert(Control::A, Binding::button(0));
-        let mut t = Translator::new(&keys, &spans, &bindings, &BTreeMap::new());
+        let mut t = Translator::new(
+            &keys,
+            &spans,
+            &bindings,
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
         let out = t.translate(EV_ABS, ABS_X, 255);
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(out[0].code, ABS_X);
@@ -1049,7 +1137,13 @@ mod tests {
         spans.insert(ABS_Z, AxisSpan::new(0, 1023, 0));
         spans.insert(ABS_HAT0X, AxisSpan::new(-1, 1, 0));
         spans.insert(ABS_HAT0Y, AxisSpan::new(-1, 1, 0));
-        let mut t = Translator::new(&keys, &spans, &BTreeMap::new(), &BTreeMap::new());
+        let mut t = Translator::new(
+            &keys,
+            &spans,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
         // xpad sends 0x133 for X, so danstick's Y (kernel BTN_NORTH) comes out as 0x134.
         assert_eq!(
             t.translate(EV_KEY, 0x133, 1),
@@ -1118,7 +1212,7 @@ mod tests {
         bindings.insert(Control::RightShoulder, Binding::button(0));
         let mut extras = BTreeMap::new();
         extras.insert(Control::RightShoulder, vec![Binding::button(1)]);
-        let mut t = Translator::new(&keys, &spans, &bindings, &extras);
+        let mut t = Translator::new(&keys, &spans, &bindings, &extras, Faces::Positional);
         assert_eq!(
             t.translate(EV_KEY, 0x121, 1),
             vec![Out {
@@ -1227,7 +1321,13 @@ mod tests {
         let mut spans = BTreeMap::new();
         spans.insert(ABS_X, stick());
         spans.insert(ABS_Z, trigger());
-        let bare = Translator::new(&[0x130, 0x133], &spans, &BTreeMap::new(), &BTreeMap::new());
+        let bare = Translator::new(
+            &[0x130, 0x133],
+            &spans,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
         assert!(bare.may_watch(EV_KEY, 0x130), "carried across by code as A");
         assert!(!bare.may_watch(EV_KEY, 0x133), "carried across as X");
         assert!(

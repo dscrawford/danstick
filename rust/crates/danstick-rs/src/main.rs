@@ -722,7 +722,9 @@ fn publish_artefacts(vpads: &[danstick_input::VirtualPad], keyboard: Option<u32>
         let line = if bindings.is_empty() {
             let (keys, axis_codes) = vpad.source.capabilities();
             let spans = vpad.source.axis_spans();
-            let guessed = danstick_core::guess::guessed_fields(&keys, &axis_codes, Some(&spans));
+            let faces = vpad.source.faces();
+            let guessed =
+                danstick_core::guess::guessed_fields(&keys, &axis_codes, Some(&spans), faces);
             emit::sdl_line(
                 &emit::virtual_guid(vpad.player, identity),
                 &emit::virtual_name(vpad.player),

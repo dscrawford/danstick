@@ -17,7 +17,7 @@ fn tracker_for(fixture: &Fixture) -> Tracker {
             )
         })
         .collect();
-    Tracker::new(ranges)
+    Tracker::new(ranges).with_faces(danstick_core::standard::Faces::of_vendor(fixture.vid))
 }
 
 /// Every axis reported at rest, as the kernel does on open.

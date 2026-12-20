@@ -23,6 +23,44 @@ pub const STANDARD_BUTTONS: [(u16, &str); 13] = [
     (0x13E, "rightstick"),    // BTN_THUMBR
 ];
 
+/// Which of 0x133 and 0x134 is the left face button, by the driver family a pad comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Faces {
+    /// xpad's `BTN_X`/`BTN_Y`: left on 0x133, top on 0x134 (Xbox, Steam, Sunshine, most pads).
+    Xpad,
+    /// gamepad.rst's positions: top on `BTN_NORTH` (0x133), left on `BTN_WEST` (0x134).
+    Positional,
+}
+
+const SONY: u16 = 0x054C;
+const NINTENDO: u16 = 0x057E;
+
+impl Faces {
+    /// SDL's rule (`LINUX_JoystickGetGamepadMapping`), with `hid-nintendo`'s positions too.
+    pub fn of_vendor(vendor: u16) -> Self {
+        match vendor {
+            SONY | NINTENDO => Faces::Positional,
+            _ => Faces::Xpad,
+        }
+    }
+
+    /// From an SDL GUID's vendor; positional for none, which is a pad danstick made itself.
+    pub fn of_guid(guid: Option<&str>) -> Self {
+        guid.and_then(|guid| guid.get(8..12))
+            .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+            .map_or(Faces::Positional, |le| Faces::of_vendor(le.swap_bytes()))
+    }
+
+    /// The SDL control a key arrives as, where the two families disagree.
+    pub fn control_for(self, code: u16) -> Option<&'static str> {
+        match (self, code) {
+            (Faces::Xpad, 0x133) | (Faces::Positional, 0x134) => Some("x"),
+            (Faces::Xpad, 0x134) | (Faces::Positional, 0x133) => Some("y"),
+            _ => None,
+        }
+    }
+}
+
 pub const TRIGGER_AXES: [(u16, &str); 2] = [
     (0x02, "lefttrigger"),  // ABS_Z
     (0x05, "righttrigger"), // ABS_RZ
@@ -71,6 +109,7 @@ pub fn standard_fields(
     keys: &[u16],
     axis_codes: &[u16],
     axes: Option<&BTreeMap<u16, AxisSpan>>,
+    faces: Faces,
 ) -> Option<Fields> {
     if !is_standard(keys) {
         return None;
@@ -78,6 +117,7 @@ pub fn standard_fields(
     let triggers = trigger_fields(axis_codes, axes);
     let mut fields = Fields::new();
     for (code, field) in STANDARD_BUTTONS {
+        let field = faces.control_for(code).unwrap_or(field);
         if triggers.contains_key(field) {
             continue;
         }
@@ -111,11 +151,16 @@ mod tests {
     #[test]
     fn an_xbox_pad_binds_itself_correctly() {
         let (keys, axis_codes, axes) = xbox();
-        let fields = standard_fields(&keys, &axis_codes, Some(&axes)).expect("a standard pad");
+        let fields =
+            standard_fields(&keys, &axis_codes, Some(&axes), Faces::Xpad).expect("a standard pad");
         assert_eq!(fields.get("a"), Some("b0"), "BTN_SOUTH");
         assert_eq!(fields.get("b"), Some("b1"), "BTN_EAST");
-        assert_eq!(fields.get("y"), Some("b2"), "BTN_NORTH is y, not x");
-        assert_eq!(fields.get("x"), Some("b3"), "BTN_WEST is x, not y");
+        assert_eq!(
+            fields.get("x"),
+            Some("b2"),
+            "xpad sends BTN_X (0x133) for X"
+        );
+        assert_eq!(fields.get("y"), Some("b3"), "and BTN_Y (0x134) for Y");
         assert_eq!(fields.get("back"), Some("b6"), "BTN_SELECT, not BTN_MODE");
         assert_eq!(fields.get("start"), Some("b7"));
         assert_eq!(fields.get("guide"), Some("b8"));
@@ -123,6 +168,38 @@ mod tests {
         assert_eq!(fields.get("rightstick"), Some("b10"));
         assert_eq!(fields.get("lefttrigger"), Some("a2"));
         assert_eq!(fields.get("righttrigger"), Some("a5"));
+    }
+
+    #[test]
+    fn a_playstation_pad_is_read_by_position() {
+        let (keys, axis_codes, axes) = xbox();
+        let faces = Faces::of_vendor(0x054C);
+        let fields = standard_fields(&keys, &axis_codes, Some(&axes), faces).expect("standard");
+        assert_eq!(fields.get("y"), Some("b2"), "triangle is BTN_NORTH");
+        assert_eq!(fields.get("x"), Some("b3"), "square is BTN_WEST");
+    }
+
+    #[test]
+    fn faces_follow_the_vendor_sdl_follows() {
+        assert_eq!(Faces::of_vendor(0x045E), Faces::Xpad, "Microsoft, xpad");
+        assert_eq!(
+            Faces::of_vendor(0x28DE),
+            Faces::Xpad,
+            "Steam's virtual pad and hid-steam"
+        );
+        assert_eq!(
+            Faces::of_vendor(0x054C),
+            Faces::Positional,
+            "hid-playstation"
+        );
+        assert_eq!(Faces::of_vendor(0x057E), Faces::Positional, "hid-nintendo");
+        let sunshine = crate::sdl::guid(5, 0x045E, 0x0B13, 0x0500, "X-Box Series Controller");
+        assert_eq!(Faces::of_guid(Some(&sunshine)), Faces::Xpad);
+        assert_eq!(
+            Faces::of_guid(None),
+            Faces::Positional,
+            "a pad danstick made"
+        );
     }
 
     #[test]
@@ -137,7 +214,8 @@ mod tests {
         axes.insert(0x03, AxisSpan::new(0, 255, 24));
         axes.insert(0x04, AxisSpan::new(0, 255, 25));
 
-        let fields = standard_fields(&keys, &axis_codes, Some(&axes)).expect("standard buttons");
+        let fields = standard_fields(&keys, &axis_codes, Some(&axes), Faces::Positional)
+            .expect("standard buttons");
         assert_eq!(
             fields.get("lefttrigger"),
             None,
@@ -153,7 +231,8 @@ mod tests {
         let mut axes = BTreeMap::new();
         axes.insert(0x02, AxisSpan::new(0, 255, 0));
         axes.insert(0x05, AxisSpan::new(0, 255, 0));
-        let fields = standard_fields(&keys, &axis_codes, Some(&axes)).expect("standard");
+        let fields =
+            standard_fields(&keys, &axis_codes, Some(&axes), Faces::Positional).expect("standard");
         assert_eq!(fields.get("lefttrigger"), Some("a2"));
         assert_eq!(fields.get("righttrigger"), Some("a3"));
     }
@@ -161,14 +240,14 @@ mod tests {
     #[test]
     fn a_digital_only_trigger_is_still_bound() {
         let keys = vec![0x130, 0x131, 0x138, 0x139];
-        let fields = standard_fields(&keys, &[], None).expect("standard");
+        let fields = standard_fields(&keys, &[], None, Faces::Positional).expect("standard");
         assert_eq!(fields.get("lefttrigger"), Some("b2"));
         assert_eq!(fields.get("righttrigger"), Some("b3"));
     }
 
     #[test]
     fn a_pad_that_does_not_speak_the_convention_is_left_to_the_guess() {
-        assert!(standard_fields(&[0x120, 0x121, 0x122], &[], None).is_none());
+        assert!(standard_fields(&[0x120, 0x121, 0x122], &[], None, Faces::Positional).is_none());
         assert!(!is_standard(&[0x120]));
         // One of the two is not enough: BTN_SOUTH alone could be anything.
         assert!(!is_standard(&[0x130]));
@@ -178,7 +257,7 @@ mod tests {
     #[test]
     fn a_control_the_pad_does_not_have_is_left_unbound() {
         let keys = vec![0x130, 0x131];
-        let fields = standard_fields(&keys, &[], None).expect("standard");
+        let fields = standard_fields(&keys, &[], None, Faces::Positional).expect("standard");
         assert_eq!(fields.get("a"), Some("b0"));
         assert_eq!(fields.get("b"), Some("b1"));
         assert_eq!(fields.get("start"), None);

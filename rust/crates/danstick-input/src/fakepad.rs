@@ -149,8 +149,8 @@ pub const XBOX_360: Fixture = Fixture {
     buttons: &[
         ("a", BTN_SOUTH),
         ("b", BTN_EAST),
-        ("x", BTN_WEST),
-        ("y", BTN_NORTH),
+        ("x", BTN_NORTH),
+        ("y", BTN_WEST),
         ("l", BTN_TL),
         ("r", BTN_TR),
         ("select", BTN_SELECT),
@@ -211,8 +211,8 @@ pub const XBOX_SERIES_X: Fixture = Fixture {
     buttons: &[
         ("a", BTN_SOUTH),
         ("b", BTN_EAST),
-        ("x", BTN_WEST),
-        ("y", BTN_NORTH),
+        ("x", BTN_NORTH),
+        ("y", BTN_WEST),
         ("l", BTN_TL),
         ("r", BTN_TR),
         ("select", BTN_SELECT),
@@ -245,8 +245,8 @@ pub const MAYFLASH_GAMECUBE: Fixture = Fixture {
     buttons: &[
         ("a", BTN_SOUTH),
         ("b", BTN_EAST),
-        ("x", BTN_WEST),
-        ("y", BTN_NORTH),
+        ("x", BTN_NORTH),
+        ("y", BTN_WEST),
         ("l", BTN_TL),
         ("r", BTN_TR),
         ("start", BTN_START),
@@ -493,14 +493,14 @@ mod tests {
     }
 
     #[test]
-    fn a_deck_reports_x_and_y_on_each_others_codes() {
-        // hid-steam writes BTN_X for the west button; BTN_X is BTN_NORTH.
+    fn a_deck_reports_x_and_y_where_xpad_does() {
+        // hid-steam and xpad both write BTN_X (BTN_NORTH) for the west button.
         assert_eq!(STEAM_DECK.button("x"), Some(BTN_NORTH));
         assert_eq!(STEAM_DECK.button("y"), Some(BTN_WEST));
-        assert_eq!(XBOX_360.button("x"), Some(BTN_WEST));
-        assert_eq!(XBOX_360.button("y"), Some(BTN_NORTH));
-        assert_eq!(STEAM_DECK.button("x"), XBOX_360.button("y"));
-        assert_eq!(STEAM_DECK.button("y"), XBOX_360.button("x"));
+        for xpad in [XBOX_360, XBOX_SERIES_X, STEAM_VIRTUAL] {
+            assert_eq!(STEAM_DECK.button("x"), xpad.button("x"), "{}", xpad.name);
+            assert_eq!(STEAM_DECK.button("y"), xpad.button("y"), "{}", xpad.name);
+        }
         assert_eq!(STEAM_DECK.button("a"), XBOX_360.button("a"));
         assert_eq!(STEAM_DECK.button("b"), XBOX_360.button("b"));
     }

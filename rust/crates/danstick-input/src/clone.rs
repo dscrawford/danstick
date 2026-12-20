@@ -320,6 +320,16 @@ impl Source {
         }
     }
 
+    /// Which of 0x133 and 0x134 is this pad's X; danstick's own sources are positional.
+    pub fn faces(&self) -> danstick_core::standard::Faces {
+        match self {
+            Source::Evdev(device) => {
+                danstick_core::standard::Faces::of_vendor(device.input_id().vendor())
+            }
+            Source::Triton(_) => danstick_core::standard::Faces::Positional,
+        }
+    }
+
     pub fn physical_guid(&self) -> Option<String> {
         match self {
             Source::Evdev(device) => {
@@ -461,8 +471,13 @@ pub fn create_on(
     let mut twins = None;
     let (identity, clone) = if let Some(identity) = mode.xbox_identity(player) {
         let (keys, _) = source.capabilities();
-        let mut translating =
-            xbox::Translator::new(&keys, &source.axis_spans(), &bindings, &extras);
+        let mut translating = xbox::Translator::new(
+            &keys,
+            &source.axis_spans(),
+            &bindings,
+            &extras,
+            source.faces(),
+        );
         translating.relabel(faces);
         translator = Some(translating);
         (
@@ -530,7 +545,8 @@ pub fn create_on(
                 )
             })
             .collect(),
-    );
+    )
+    .with_faces(source.faces());
     let sensor = pad.motion.as_deref().and_then(|path| {
         motion::Sensor::open(path)
             .inspect_err(|error| {
@@ -857,7 +873,8 @@ impl VirtualPad {
         let bindings = mapping.resolved();
         let extras = mapping.resolved_extra();
         if self.translator.is_some() {
-            let mut translating = xbox::Translator::new(&keys, &spans, &bindings, &extras);
+            let family = self.source.faces();
+            let mut translating = xbox::Translator::new(&keys, &spans, &bindings, &extras, family);
             translating.relabel(faces);
             self.translator = Some(translating);
         } else {
