@@ -4,9 +4,12 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    # Dependencies as a derivation of their own, keyed on Cargo.lock: an edit
+    # to a crate here recompiles the workspace, not the 100 crates under it.
+    crane.url = "github:ipetkov/crane";
   };
 
-  outputs = { self, nixpkgs, flake-utils }:
+  outputs = { self, nixpkgs, flake-utils, crane }:
     (flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
@@ -100,18 +103,29 @@
         }).overrideAttrs { doCheck = false; };
         rustNativeBuildInputs = [ pkgs.pkg-config ];
 
-        # The whole workspace, built and tested in the sandbox.
-        #
-        # cargoLock.lockFile rather than a cargoHash: the lock file is in the
-        # repo, so there is nothing to keep in step by hand and no hash to go
-        # stale silently the next time a dependency is added.
-        danstick-rs = pkgs.rustPlatform.buildRustPackage {
+        # crane rather than buildRustPackage: the dependencies are one
+        # derivation that depends on Cargo.lock alone, so a pin bump in GOTG
+        # that only touched danstick's crates compiles those and nothing under
+        # them, and a binary cache that has the deps serves them to everyone.
+        craneLib = crane.mkLib pkgs;
+        rustCommon = {
           pname = "danstick-rs";
           version = "0.1.0";
           src = ./rust;
-          cargoLock.lockFile = ./rust/Cargo.lock;
-          nativeBuildInputs = rustNativeBuildInputs ++ [ pkgs.makeWrapper ];
+          strictDeps = true;
+          nativeBuildInputs = rustNativeBuildInputs;
           buildInputs = rustBuildInputs;
+        };
+        # Release for the binary; dev for the tests and clippy.
+        rustDeps = craneLib.buildDepsOnly rustCommon;
+        rustDevDeps = craneLib.buildDepsOnly (rustCommon // { CARGO_PROFILE = "dev"; });
+
+        # The binary. Its tests are checks.rust, not a second, release-profile
+        # compile of the workspace on every build of the package.
+        danstick-rs = craneLib.buildPackage (rustCommon // {
+          cargoArtifacts = rustDeps;
+          doCheck = false;
+          nativeBuildInputs = rustNativeBuildInputs ++ [ pkgs.makeWrapper ];
           # `exec` starts a game in a sandbox where only danstick's pads are
           # visible, and bubblewrap is what makes one. A launcher's own
           # environment has no reason to carry it, so it is carried here --
@@ -120,7 +134,7 @@
             wrapProgram $out/bin/danstick-rs \
               --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.bubblewrap ]}
           '';
-        };
+        });
       in
       {
         devShells.default = pkgs.mkShell {
@@ -247,27 +261,25 @@
           program = "${danstick-rs}/bin/danstick-rs";
         };
 
-        # buildRustPackage runs `cargo test` in its checkPhase, so building
-        # this is running the suite. Separate from checks.rust-lint so a
-        # clippy opinion cannot be mistaken for a failing test.
-        checks.rust = danstick-rs;
+        # The suite. Separate from checks.rust-lint so a clippy opinion
+        # cannot be mistaken for a failing test.
+        checks.rust = craneLib.cargoTest (rustCommon // {
+          cargoArtifacts = rustDevDeps;
+          CARGO_PROFILE = "dev";
+        });
 
-        checks.rust-lint = pkgs.rustPlatform.buildRustPackage {
+        checks.rust-lint = craneLib.mkCargoDerivation (rustCommon // {
           pname = "danstick-rs-lint";
-          version = "0.1.0";
-          src = ./rust;
-          cargoLock.lockFile = ./rust/Cargo.lock;
+          cargoArtifacts = rustDevDeps;
+          CARGO_PROFILE = "dev";
           nativeBuildInputs = rustNativeBuildInputs ++ [ pkgs.clippy pkgs.rustfmt ];
-          buildInputs = rustBuildInputs;
-          buildPhase = ''
+          buildPhaseCargoCommand = ''
             cargo fmt --all --check
             cargo clippy --all-targets --all-features -- -D warnings
           '';
-          # buildRustPackage's default check and install phases both want a
-          # binary this derivation does not produce.
-          doCheck = false;
-          installPhase = "touch $out";
-        };
+          doInstallCargoArtifacts = false;
+          installPhaseCommand = "touch $out";
+        });
       })) // {
 
       # System-level bits: the udev rules that hide physical pads cannot be
