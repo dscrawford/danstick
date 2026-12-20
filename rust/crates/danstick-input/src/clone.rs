@@ -18,6 +18,7 @@ use evdev::{
 };
 use log::{info, warn};
 
+use crate::deck;
 use crate::motion;
 use crate::pad::{Pad, VIRTUAL_PHYS_PREFIX};
 use crate::triton;
@@ -194,11 +195,15 @@ pub fn forwarded(kind: EventType) -> bool {
     )
 }
 
-/// Event source: evdev node or Triton (Steam Controller).
+/// A decoded source's keys, and its axes with their ranges.
+pub type Declares = (Vec<u16>, Vec<(u16, AbsInfo)>);
+
+/// Event source: evdev node, Triton (Steam Controller), or a Steam Deck's hidraw.
 #[derive(Debug)]
 pub enum Source {
     Evdev(Box<Device>),
     Triton(Box<triton::Source>),
+    Deck(Box<deck::Source>),
 }
 
 fn declared(info: &AbsInfo) -> Declared {
@@ -229,12 +234,13 @@ impl Source {
                 Ok(())
             }
             Source::Triton(source) => source.fetch_events(out),
+            Source::Deck(source) => source.fetch_events(out),
         }
     }
 
     pub fn motion(&self) -> Option<danstick_core::motion::Motion> {
         match self {
-            Source::Evdev(_) => None,
+            Source::Evdev(_) | Source::Deck(_) => None,
             Source::Triton(source) => source.motion(),
         }
     }
@@ -248,7 +254,7 @@ impl Source {
     pub fn grab(&mut self) -> std::io::Result<()> {
         match self {
             Source::Evdev(device) => device.grab(),
-            Source::Triton(_) => Ok(()),
+            Source::Triton(_) | Source::Deck(_) => Ok(()),
         }
     }
 
@@ -259,13 +265,16 @@ impl Source {
                 .map(|keys| keys.iter().map(|key| key.code()).collect())
                 .unwrap_or_default(),
             Source::Triton(source) => source.held_keys(),
+            Source::Deck(source) => source.held_keys(),
         }
     }
 
     pub fn upload_ff_effect(&mut self, effect: evdev::FFEffectData) -> std::io::Result<FFEffect> {
         match self {
             Source::Evdev(device) => device.upload_ff_effect(effect),
-            Source::Triton(_) => Err(std::io::Error::from(std::io::ErrorKind::Unsupported)),
+            Source::Triton(_) | Source::Deck(_) => {
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+            }
         }
     }
 
@@ -276,6 +285,10 @@ impl Source {
                 let (keys, axes) = source.capabilities();
                 (keys, axes.into_iter().map(|(code, _)| code).collect())
             }
+            Source::Deck(source) => {
+                let (keys, axes) = source.capabilities();
+                (keys, axes.into_iter().map(|(code, _)| code).collect())
+            }
         }
     }
 
@@ -283,6 +296,12 @@ impl Source {
         match self {
             Source::Evdev(device) => axis_spans(device),
             Source::Triton(source) => source
+                .capabilities()
+                .1
+                .into_iter()
+                .map(|(code, info)| (code, span(&info)))
+                .collect(),
+            Source::Deck(source) => source
                 .capabilities()
                 .1
                 .into_iter()
@@ -303,13 +322,19 @@ impl Source {
                 .into_iter()
                 .map(|(code, info)| (code, declared(&info)))
                 .collect(),
+            Source::Deck(source) => source
+                .capabilities()
+                .1
+                .into_iter()
+                .map(|(code, info)| (code, declared(&info)))
+                .collect(),
         }
     }
 
     pub fn set_nonblocking(&mut self, nonblocking: bool) -> std::io::Result<()> {
         match self {
             Source::Evdev(device) => device.set_nonblocking(nonblocking),
-            Source::Triton(_) => Ok(()),
+            Source::Triton(_) | Source::Deck(_) => Ok(()),
         }
     }
 
@@ -317,6 +342,7 @@ impl Source {
         match self {
             Source::Evdev(device) => device.physical_path().unwrap_or_default().to_owned(),
             Source::Triton(source) => source.path().display().to_string(),
+            Source::Deck(source) => source.path().display().to_string(),
         }
     }
 
@@ -327,6 +353,7 @@ impl Source {
                 danstick_core::standard::Faces::of_vendor(device.input_id().vendor())
             }
             Source::Triton(_) => danstick_core::standard::Faces::Positional,
+            Source::Deck(_) => danstick_core::standard::Faces::of_vendor(deck::VENDOR),
         }
     }
 
@@ -343,6 +370,16 @@ impl Source {
                 ))
             }
             Source::Triton(_) => None,
+            Source::Deck(_) => Some(deck::guid()),
+        }
+    }
+
+    /// What a source danstick decodes itself declares, axes with their ranges.
+    pub fn hid_capabilities(&self) -> Option<Declares> {
+        match self {
+            Source::Evdev(_) => None,
+            Source::Triton(source) => Some(source.capabilities()),
+            Source::Deck(source) => Some(source.capabilities()),
         }
     }
 
@@ -360,6 +397,7 @@ impl std::os::fd::AsFd for Source {
         match self {
             Source::Evdev(device) => device.as_fd(),
             Source::Triton(source) => source.as_fd(),
+            Source::Deck(source) => source.as_fd(),
         }
     }
 }
@@ -369,6 +407,7 @@ impl std::os::fd::AsRawFd for Source {
         match self {
             Source::Evdev(device) => device.as_raw_fd(),
             Source::Triton(source) => source.as_raw_fd(),
+            Source::Deck(source) => source.as_raw_fd(),
         }
     }
 }
@@ -379,6 +418,10 @@ pub fn open_source(pad: &Pad, grab: bool) -> Result<Source, CloneError> {
     if triton::owns(pad) {
         let source = triton::Source::open(&pad.path).map_err(open_error)?;
         return Ok(Source::Triton(Box::new(source)));
+    }
+    if deck::owns(pad) {
+        let source = deck::Source::open(&pad.path).map_err(open_error)?;
+        return Ok(Source::Deck(Box::new(source)));
     }
     let mut source = Device::open(&pad.path).map_err(open_error)?;
     let _ = source.set_nonblocking(true);
@@ -494,7 +537,7 @@ pub fn create_on(
             twins = Twins::new(&keys, &source.axis_spans(), &bindings, &extras);
         }
         match &source {
-            Source::Triton(triton) => {
+            Source::Triton(_) | Source::Deck(_) => {
                 let version = version_for(player);
                 let identity = match mode {
                     IdentityMode::Danstick => Identity {
@@ -510,7 +553,7 @@ pub fn create_on(
                         version,
                     },
                 };
-                let (keys, axes) = triton.capabilities();
+                let (keys, axes) = source.hid_capabilities().unwrap_or_default();
                 (identity, build_clone_from(&keys, &axes, player, identity))
             }
             Source::Evdev(device) => {
