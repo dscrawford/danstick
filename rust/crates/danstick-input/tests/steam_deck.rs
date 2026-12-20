@@ -61,10 +61,8 @@ fn sdl_deck() -> &'static BTreeMap<String, String> {
 /// Not a control: SDL's trailing `platform:Linux`.
 const NOT_A_CONTROL: &str = "platform";
 
-/// Controls danstick has no name for, so it can never bind them.
-const BEYOND_DANSTICKS_VOCABULARY: [&str; 6] = [
-    "misc1", "paddle1", "paddle2", "paddle3", "paddle4", "touchpad",
-];
+/// SDL controls a Deck's guess leaves unbound: Quick Access, and a touchpad.
+const BEYOND_DANSTICKS_VOCABULARY: [&str; 2] = ["misc1", "touchpad"];
 
 #[test]
 fn sdl_knows_this_exact_device_so_the_fixture_is_checkable() {
@@ -187,4 +185,13 @@ fn the_grips_are_sdls_four_paddles_in_the_order_the_fixture_names_them() {
         code(index("misc1")),
         STEAM_DECK.button("quickaccess").expect("qam")
     );
+}
+
+#[test]
+fn a_decks_guess_names_its_back_buttons_as_sdl_does() {
+    let ours = guessed(&STEAM_DECK);
+    let theirs = sdl_deck();
+    for paddle in ["paddle1", "paddle2", "paddle3", "paddle4"] {
+        assert_eq!(ours.get(paddle), theirs.get(paddle), "{paddle}");
+    }
 }

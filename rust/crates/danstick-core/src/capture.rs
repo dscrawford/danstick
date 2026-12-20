@@ -252,6 +252,19 @@ impl MappingRun {
             .map(|entry| entry.canonical)
     }
 
+    /// The back button a one-control run's input is, so a front-end can name a second input.
+    pub fn heard_paddle(&self) -> Option<Control> {
+        let binding = self.bindings.get(&self.single()?)?;
+        if binding.kind != BindingKind::Button {
+            return None;
+        }
+        self.keys
+            .iter()
+            .copied()
+            .find(|code| sdl_button_index(&self.keys, *code) == Some(binding.index))
+            .and_then(crate::standard::paddle_for)
+    }
+
     /// Start from a stored capture, so an early finish still leaves a whole mapping.
     pub fn seeded(mut self, stored: &BTreeMap<Control, Binding>) -> Self {
         for (control, binding) in stored {
@@ -943,6 +956,66 @@ mod tests {
             BTreeMap::new(),
             BTreeSet::new(),
         )
+    }
+
+    /// A Deck's face buttons, d-pad keys and grips, as hid-steam declares them.
+    fn deck_keys() -> Vec<u16> {
+        let mut keys: Vec<u16> = (0x130..0x13f).collect();
+        keys.extend(0x220..0x228);
+        keys
+    }
+
+    fn deck_run(layout_id: &str, control: Control) -> Option<MappingRun> {
+        MappingRun::new(
+            1,
+            layout::get(layout_id),
+            deck_keys(),
+            "console:xboxseries".to_owned(),
+            BTreeMap::new(),
+            BTreeSet::new(),
+        )
+        .only(control)
+    }
+
+    #[test]
+    fn r4_added_to_a_is_captured_and_named_as_paddle1() {
+        let mut run = deck_run("xboxseries", Control::A)
+            .expect("A is on the pad")
+            .adding();
+        run.feed(Event::key(0x225, 1), 0.0);
+        let outcome = run.feed(Event::key(0x225, 0), 0.05);
+        assert!(matches!(
+            outcome,
+            Outcome::Recorded {
+                control: Control::A,
+                ..
+            }
+        ));
+        assert!(run.finished());
+        let index = sdl_button_index(&deck_keys(), 0x225).expect("R4 is a button");
+        assert_eq!(run.bindings()[&Control::A].index, index);
+        assert_eq!(run.heard_paddle(), Some(Control::Paddle1));
+    }
+
+    #[test]
+    fn a_face_button_added_is_no_paddle() {
+        let mut run = deck_run("xboxseries", Control::A).expect("A").adding();
+        run.feed(Event::key(0x131, 1), 0.0);
+        run.feed(Event::key(0x131, 0), 0.05);
+        assert_eq!(run.heard_paddle(), None);
+    }
+
+    #[test]
+    fn a_paddle_is_walked_alone_only_where_the_layout_has_it() {
+        let mut run = deck_run("steam", Control::Paddle2).expect("L4 is on a Deck");
+        run.feed(Event::key(0x224, 1), 0.0);
+        run.feed(Event::key(0x224, 0), 0.05);
+        assert!(run.bindings().contains_key(&Control::Paddle2));
+        assert_eq!(run.heard_paddle(), Some(Control::Paddle2));
+        assert!(
+            deck_run("xboxseries", Control::Paddle2).is_none(),
+            "an Xbox Series pad has no L4"
+        );
     }
 
     #[test]

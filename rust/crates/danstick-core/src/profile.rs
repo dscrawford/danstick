@@ -204,6 +204,22 @@ impl Profile {
         }
     }
 
+    /// Drop one control's inputs under a scope, or the scope's whole walk; false if none was stored.
+    pub fn forget(&mut self, scope_key: &str, control: Option<&str>) -> bool {
+        let Some(name) = control else {
+            return self.mappings.remove(scope_key).is_some();
+        };
+        let Some(mapping) = self.mappings.get_mut(scope_key) else {
+            return false;
+        };
+        let had = mapping.buttons.remove(name).is_some();
+        let twins = mapping.extra.remove(name).is_some();
+        if mapping.buttons.is_empty() {
+            self.mappings.remove(scope_key);
+        }
+        had || twins
+    }
+
     /// Drop a universal walked as a console's layout before `seeding` existed.
     fn unseed_console_copy(&mut self) {
         let copied = self
@@ -872,11 +888,40 @@ mod tests {
     }
 
     #[test]
+    fn forgetting_a_control_drops_its_second_inputs_and_nothing_else() {
+        let mut profile = Profile::default();
+        let mut mapping = capture("a", 1);
+        mapping.add("b", Binding::button(2));
+        mapping.add("a", Binding::button(19));
+        profile.record("console:xboxseries", mapping);
+        assert!(profile.forget("console:xboxseries", Some("a")));
+        let left = &profile.mappings["console:xboxseries"];
+        assert!(left.all("a").is_empty(), "R4 went with A");
+        assert_eq!(left.all("b"), [Binding::button(2)]);
+        assert!(
+            !profile.forget("console:xboxseries", Some("a")),
+            "nothing left to forget"
+        );
+    }
+
+    #[test]
+    fn forgetting_the_last_control_or_the_scope_drops_the_scope() {
+        let mut profile = Profile::default();
+        profile.record("console:n64", capture("a", 1));
+        profile.record("game:x", capture("a", 1));
+        assert!(profile.forget("console:n64", Some("a")));
+        assert!(!profile.mappings.contains_key("console:n64"));
+        assert!(profile.forget("game:x", None));
+        assert!(!profile.mappings.contains_key("game:x"));
+        assert!(!profile.forget("game:x", None));
+    }
+
+    #[test]
     fn a_control_name_danstick_no_longer_knows_costs_that_binding_only() {
         let mapping = Mapping::from_value(&serde_json::json!({
             "buttons": {
                 "a": {"kind": "button", "index": 1},
-                "paddle1": {"kind": "button", "index": 2},
+                "misc2": {"kind": "button", "index": 2},
             }
         }));
         assert_eq!(mapping.buttons.len(), 2, "kept on disk");

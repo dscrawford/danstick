@@ -67,6 +67,11 @@ fn as_fields(command: &Command) -> Value {
         Command::Native { open, .. } => json!({"cmd": "native", "open": open}),
         Command::Port { player, open } => json!({"cmd": "port", "player": player, "open": open}),
         Command::Hold { open } => json!({"cmd": "hold", "open": open}),
+        Command::Forget {
+            player,
+            scope,
+            control,
+        } => json!({"cmd": "forget", "player": player, "scope": scope, "control": control}),
         Command::Slots(change) => json!({
             "cmd": "slots", "mode": change.mode, "count": change.count, "on_leave": change.on_leave,
             "layout": change.layout
@@ -286,5 +291,32 @@ fn slots_takes_only_what_it_is_told_and_refuses_a_count_that_is_not_a_number() {
     assert_eq!(
         Command::parse(&json!({"cmd": "slots", "count": "four"})),
         Err(Refused::NotANumber { field: "count" })
+    );
+}
+
+#[test]
+fn forget_names_a_control_or_nothing_and_refuses_a_scope_that_is_not_a_name() {
+    assert_eq!(
+        Command::parse(
+            &json!({"cmd": "forget", "player": 2, "scope": "console:xboxseries", "control": "a"})
+        ),
+        Ok(Command::Forget {
+            player: 2,
+            scope: "console:xboxseries".into(),
+            control: Some("a".into()),
+        })
+    );
+    assert_eq!(
+        Command::parse(&json!({"cmd": "forget", "player": 1, "scope": "game:x"})),
+        Ok(Command::Forget {
+            player: 1,
+            scope: "game:x".into(),
+            control: None,
+        }),
+        "no control is the whole walk"
+    );
+    assert_eq!(
+        Command::parse(&json!({"cmd": "forget", "player": 1, "scope": "a\nb"})),
+        Err(Refused::NotAName { field: "scope" })
     );
 }

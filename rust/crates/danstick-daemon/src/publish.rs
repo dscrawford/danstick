@@ -620,6 +620,24 @@ pub fn add_binding(pad: &Pad, layout_id: &str, control: Control, binding: Bindin
     }
 }
 
+/// Drop a control's inputs under a scope, or the whole walk; false if none was stored.
+pub fn forget_binding(pad: &Pad, scope: &str, control: Option<Control>) -> bool {
+    let mut profile = profile_for(pad);
+    let scope_key = if scope.is_empty() {
+        danstick_core::scope::UNIVERSAL
+    } else {
+        scope
+    };
+    let name = control.map(|control| control.to_string());
+    if !profile.forget(scope_key, name.as_deref()) {
+        return false;
+    }
+    if let Err(error) = profiles::save(&profile, None) {
+        warn!("could not save the profile for {}: {error}", pad.name);
+    }
+    true
+}
+
 pub fn stored_mapping(pad: &Pad, scope: &str, layout_id: &str) -> BTreeMap<Control, Binding> {
     profiles::load(pad, None)
         .and_then(|profile| profile.mappings.get(scope).cloned())

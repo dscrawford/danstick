@@ -84,8 +84,8 @@ fn map_and_bind_share_an_input_unless_told_to_be_strict() {
 #[test]
 fn identity_names_the_mode_and_slots_was_appended_after_it() {
     assert_eq!(
-        COMMANDS[COMMANDS.len() - 8..],
-        ["identity", "slots", "scope", "focus", "move", "native", "port", "hold"],
+        COMMANDS[COMMANDS.len() - 9..],
+        ["identity", "slots", "scope", "focus", "move", "native", "port", "hold", "forget"],
         "commands are only appended"
     );
     assert_eq!(
@@ -325,7 +325,11 @@ fn port_names_a_seat_and_switches_it_on_unless_told_off() {
 
 #[test]
 fn hold_opens_unless_told_to_close() {
-    assert_eq!(COMMANDS.last(), Some(&"hold"), "a new command is appended");
+    assert_eq!(
+        COMMANDS[COMMANDS.len() - 2..],
+        ["hold", "forget"],
+        "a new command is appended"
+    );
     for (message, open) in [
         (json!({"cmd": "hold"}), true),
         (json!({"cmd": "hold", "open": true}), true),

@@ -706,6 +706,11 @@ fn a_capture_of_every_control_writes_every_field() {
         (Control::Guide, Binding::button(8)),
         (Control::Misc1, Binding::button(17)),
         (Control::Touchpad, Binding::button(18)),
+        // A Steam Deck's back buttons.
+        (Control::Paddle1, Binding::button(19)),
+        (Control::Paddle2, Binding::button(20)),
+        (Control::Paddle3, Binding::button(21)),
+        (Control::Paddle4, Binding::button(22)),
     ]
     .into_iter()
     .collect();
@@ -723,7 +728,8 @@ fn a_capture_of_every_control_writes_every_field() {
              dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,-righty:b11,\
              +righty:b12,-rightx:b13,+rightx:b14,-lefty:-a1,+lefty:+a1,\
              -leftx:-a0,+leftx:+a0,leftstick:b15,rightstick:b16,guide:b8,\
-             misc1:b17,touchpad:b18,platform:Linux,"
+             misc1:b17,touchpad:b18,paddle1:b19,paddle2:b20,paddle3:b21,\
+             paddle4:b22,platform:Linux,"
         )
     );
     let (_, _, fields) = parse_line(&built).expect("parse");

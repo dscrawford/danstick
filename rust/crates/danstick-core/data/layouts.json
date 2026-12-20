@@ -10,7 +10,8 @@
     "wiiu",
     "genesis",
     "xboxseries",
-    "ps4"
+    "ps4",
+    "steam"
   ],
   "default": "generic",
   "cores": {

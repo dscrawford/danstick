@@ -854,6 +854,11 @@ impl Server {
                 title,
             } => self.begin_game_scope_choice(as_player(player), &console, &key, &title),
             Command::ForgetPad { player } => self.forget_pad(as_player(player)),
+            Command::Forget {
+                player,
+                scope,
+                control,
+            } => self.forget_binding(as_player(player), &scope, control.as_deref()),
             Command::SkipControl => self.skip_control(),
             Command::Calibrate { player } => self.begin_calibration(as_player(player)),
             Command::ConfigureEnd => {
@@ -1615,6 +1620,42 @@ impl Server {
         self.confirm.clear();
         self.last_confirm = 0.0;
         self.broadcast(&events::layout_choice_ended(modal.as_ref().map(|m| &m.run)));
+        let state = self.state_event();
+        self.broadcast(&state);
+    }
+
+    /// Drops one control's stored inputs under `scope`, or that scope's whole walk; no picker.
+    fn forget_binding(&mut self, player: u32, scope: &str, control: Option<&str>) {
+        let wanted = match control.map(str::parse::<danstick_core::Control>) {
+            None => None,
+            Some(Ok(wanted)) => Some(wanted),
+            Some(Err(_)) => {
+                self.broadcast(&events::error(format!(
+                    "no control called {:?}",
+                    control.unwrap_or_default()
+                )));
+                return;
+            }
+        };
+        let Some(pad) = self.pad_for_player(player) else {
+            self.broadcast(&events::error(format!(
+                "no controller assigned to player {player}"
+            )));
+            return;
+        };
+        if !publish::forget_binding(&pad, scope, wanted) {
+            self.broadcast(&events::error(format!(
+                "player {player} has nothing stored for {} under {scope:?}",
+                wanted.map_or("a walk".to_owned(), |control| control.to_string())
+            )));
+            return;
+        }
+        info!(
+            "player {player}: forgot {} under {scope:?} on {}",
+            wanted.map_or("the walk".to_owned(), |control| control.to_string()),
+            clean(&pad.name)
+        );
+        self.remap_clone(player);
         let state = self.state_event();
         self.broadcast(&state);
     }
