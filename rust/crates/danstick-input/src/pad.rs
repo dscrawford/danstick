@@ -258,6 +258,9 @@ pub fn discover_all(filter: Filter) -> std::io::Result<Discovery> {
     if filter.include_undriven {
         pads.extend(crate::triton::slots(true));
     }
+    // After the evdev scan: a `Steam Deck` node, when there is one, is read as it is.
+    let decks = crate::deck::slots(&pads);
+    pads.extend(decks);
 
     let scoped = std::env::var(ENV_ONLY).is_ok_and(|only| !only.is_empty());
     if let Ok(only) = std::env::var(ENV_ONLY) {
@@ -606,6 +609,23 @@ mod tests {
         );
         assert_eq!(found.dropped.len(), 1);
         assert_eq!(found.dropped[0].pad, mirror(1, "event18"));
+    }
+
+    #[test]
+    fn a_deck_read_from_its_hidraw_takes_its_mirrors_place() {
+        use crate::fakepad::{STEAM_DECK, XBOX_360};
+        let mut deck = STEAM_DECK.pad("event9");
+        deck.path = PathBuf::from("/dev/hidraw3");
+        let pads = vec![
+            mirror(0, "event10"),
+            mirror(1, "event18"),
+            XBOX_360.pad("event11"),
+            deck.clone(),
+        ];
+        // A Deck danstick reads is no longer unreadable, so neither mirror is kept.
+        let found = without_steam_mirrors(pads, 0, 0);
+        assert_eq!(found.pads, vec![XBOX_360.pad("event11"), deck]);
+        assert_eq!(found.dropped.len(), 2);
     }
 
     #[test]

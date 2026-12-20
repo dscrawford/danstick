@@ -97,3 +97,19 @@ to the Deck, stop Steam, run it, start Steam:
     ssh deck@<host> 'systemctl --user stop app-steam@autostart.service &&
                      python3 /tmp/deckprobe.py "Steam Deck";
                      systemctl --user start app-steam@autostart.service'
+
+## Reading the controls while Steam holds them
+
+With Steam up, danstick reads the Deck's vendor hidraw node itself
+(`danstick_input::deck`), beside Steam, and seats it as `Steam Deck`. Steam's
+mirror has no back buttons, and the reports do. They are decoded as hid-steam's
+`steam_do_deck_input_event` decodes them, onto the codes the `Steam Deck` node
+declares (`fakepad::STEAM_DECK`, held to it by a test), so a profile walked on
+the node is the same profile here. Discovery uses it only when there is no
+`Steam Deck` node, and once the Deck is readable its Steam mirror is dropped
+like any other pad's.
+
+It only reads. Steam keeps the Deck out of lizard mode. If Steam quits while a
+seat is read this way, the node does not come back while danstick holds the
+hidraw open, and the firmware's lizard mode returns until the seat goes. The
+decoding comes from hid-steam.c, not from a capture of the reports.

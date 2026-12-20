@@ -11,7 +11,7 @@ use danstick_core::standard::Faces;
 use danstick_core::{guess, sdl, Control};
 use danstick_input::clone::{self, IdentityMode};
 use danstick_input::pad::Pad;
-use danstick_input::{artefacts, emulators, profiles, runtime, sdlprobe, triton};
+use danstick_input::{artefacts, deck, emulators, profiles, runtime, sdlprobe, triton};
 use evdev::Device;
 use log::{info, warn};
 
@@ -77,7 +77,7 @@ pub fn identity_of(pad: &Pad, player: u32, mode: IdentityMode) -> Identity {
     if let Some(identity) = xbox_identity(mode, player) {
         return identity;
     }
-    if triton::owns(pad) {
+    if triton::owns(pad) || deck::owns(pad) {
         return match mode {
             IdentityMode::Danstick => danstick_own,
             IdentityMode::Mirror | IdentityMode::Xbox360 | IdentityMode::Xbox360Numbered => {
