@@ -177,6 +177,18 @@
       "y": 0.62,
       "kind": "stick",
       "radius": 0.032
+    },
+    {
+      "canonical": "leftstick",
+      "label": "L3 (left stick press)",
+      "x": 0.38,
+      "y": 0.3
+    },
+    {
+      "canonical": "rightstick",
+      "label": "R3 (right stick press)",
+      "x": 0.62,
+      "y": 0.62
     }
   ]
 }
