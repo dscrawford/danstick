@@ -50,6 +50,7 @@ fn as_fields(command: &Command) -> Value {
             open,
             players,
             hold,
+            ..
         } => {
             json!({"cmd": "seating", "open": open, "players": players, "hold": hold})
         }

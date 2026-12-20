@@ -882,10 +882,11 @@ impl Server {
                 open,
                 players,
                 hold,
+                arrive,
             } => {
                 if open {
                     self.seating
-                        .open(players.clamp(1, i64::from(u16::MAX)) as u32, hold);
+                        .open(players.clamp(1, i64::from(u16::MAX)) as u32, hold, arrive);
                     info!(
                         "seating open: {} seat(s), {:.2}s hold",
                         self.seating.seats(),
@@ -2857,6 +2858,9 @@ impl Server {
 
     /// The capture a pad's clone is driven by, most specific scope first.
     fn mapping_in_play(&self, pad: &Pad) -> danstick_core::profile::Mapping {
+        if self.seating.arrives(pad) {
+            return danstick_core::profile::Mapping::default();
+        }
         let (scope, mapping) = publish::resolved(pad, &self.playing.console, &self.playing.game);
         if !mapping.buttons.is_empty() {
             info!(

@@ -83,6 +83,9 @@ pub enum Command {
         players: i64,
         /// How long a hold must run to claim one; omitted leaves it as it was.
         hold: Option<f64>,
+        /// Name prefixes of pads seated as they appear, with no hold and no capture;
+        /// omitted leaves them as they were (#16).
+        arrive: Option<Vec<String>>,
     },
     /// Set what a misbehaving controller needs: a deadzone, debounce, or an axis/button to ignore.
     Tune {
@@ -274,6 +277,25 @@ impl Command {
                     .get("hold")
                     .filter(|value| !value.is_null())
                     .map(|value| crate::assign::hold_or_default(value.as_f64())),
+                arrive: match message.get("arrive") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Array(names)) => Some(
+                        names
+                            .iter()
+                            .map(|name| match name {
+                                Value::String(text)
+                                    if !text.is_empty()
+                                        && text.len() <= NAME_MAX
+                                        && !text.chars().any(char::is_control) =>
+                                {
+                                    Ok(text.clone())
+                                }
+                                _ => Err(Refused::NotAName { field: "arrive" }),
+                            })
+                            .collect::<Result<_, _>>()?,
+                    ),
+                    Some(_) => return Err(Refused::NotAName { field: "arrive" }),
+                },
             },
             "unseat" => Command::Unseat {
                 player: number("player", 0)?,
