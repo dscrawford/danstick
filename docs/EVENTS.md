@@ -225,6 +225,22 @@ danstick works.
 
     python3 tools/padctl.py watch
 
+
+### Seated on arrival: `arrive`
+
+```json
+{"cmd": "seating", "open": true, "players": 4, "arrive": ["Sunshine ", "Wolf "]}
+```
+
+A pad that holds no seat and whose name starts with one of `arrive`'s prefixes
+takes the lowest free seat as soon as seating watches it, with no hold. Pads
+that appear together are seated in node order, so a stream host's virtual pads
+keep the order the client sent them in. Their clones use no capture: the pad
+is already somebody else's mapping (GOTG streams its client's clones). Other
+pads still need a hold. With every seat taken, an arriving pad gets `full` once
+and is not offered a seat again until it goes or seating closes. `arrive`
+omitted leaves the list as it was, and `[]` clears it.
+
 ## `pads` follows the room
 
 `{"event": "pads", "count": N}` is sent when a session opens and again

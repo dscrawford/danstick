@@ -22,6 +22,10 @@ pub struct Seating {
     buffer: Vec<evdev::InputEvent>,
     /// Every press that could be a Steam pad's, or one a Steam pad repeats.
     echoes: Echoes,
+    /// Name prefixes of pads seated as they appear, with no hold (#16).
+    arrive: Vec<String>,
+    /// Arriving pads refused a seat (every seat taken), not offered one again until they go.
+    turned_away: Vec<PathBuf>,
 }
 
 /// What makes a watched pad the same pad across a rebuild.
@@ -71,13 +75,36 @@ impl Seating {
         self.seats
     }
 
-    /// Opens for `seats` players; `hold` omitted leaves the length unchanged.
-    pub fn open(&mut self, seats: u32, hold: Option<f64>) {
+    /// Opens for `seats` players; `hold` or `arrive` omitted leaves it unchanged.
+    pub fn open(&mut self, seats: u32, hold: Option<f64>, arrive: Option<Vec<String>>) {
         self.open = true;
         self.seats = seats.max(1);
         if let Some(seconds) = hold {
             self.assigner.set_hold_seconds(seconds);
         }
+        if let Some(prefixes) = arrive {
+            self.arrive = prefixes;
+        }
+    }
+
+    /// Whether `pad` is one seated on arrival: its controls are already somebody else's mapping.
+    pub fn arrives(&self, pad: &Pad) -> bool {
+        self.arrive
+            .iter()
+            .any(|prefix| pad.name.starts_with(prefix.as_str()))
+    }
+
+    /// Watched pads that take a seat now, in the order their nodes were made.
+    fn arrivals(&self, claimed: &[usize]) -> Vec<usize> {
+        let mut found: Vec<usize> = (0..self.pads.len())
+            .filter(|index| !claimed.contains(index))
+            .filter(|&index| {
+                let pad = &self.pads[index];
+                self.arrives(pad) && !self.turned_away.contains(&pad.path)
+            })
+            .collect();
+        found.sort_by_key(|&index| node_number(&self.pads[index]));
+        found
     }
 
     pub fn close(&mut self) {
@@ -88,6 +115,7 @@ impl Seating {
         self.wanted.clear();
         self.assigner.reset();
         self.echoes.clear();
+        self.turned_away.clear();
     }
 
     pub fn pads(&self) -> &[Pad] {
@@ -121,6 +149,8 @@ impl Seating {
             return false;
         }
         self.wanted = wanted.iter().map(|pad| pad.path.clone()).collect();
+        let wanted_paths = &self.wanted;
+        self.turned_away.retain(|path| wanted_paths.contains(path));
         // Pads as watched before the rebuild, so holds can follow to their new index.
         let before: Vec<Identity> = self.pads.iter().map(identity).collect();
         // A pad that stays watched keeps its source, so queued input is not lost.
@@ -230,8 +260,10 @@ impl Seating {
                 }
             }
         }
+        let mut pads: Vec<usize> = claimed.into_iter().map(|claim| claim.pad).collect();
+        pads.extend(self.arrivals(&pads));
         Claimed {
-            pads: claimed.into_iter().map(|claim| claim.pad).collect(),
+            pads,
             progress,
             released,
             twins,
@@ -240,6 +272,13 @@ impl Seating {
 
     /// Drop one pad's hold by path, since a refresh this tick may have renumbered.
     pub fn forget(&mut self, path: &std::path::Path) {
+        if self
+            .pads
+            .iter()
+            .any(|pad| pad.path == path && self.arrives(pad))
+        {
+            self.turned_away.push(path.to_owned());
+        }
         match self.pads.iter().position(|pad| pad.path == path) {
             Some(index) => self.assigner.forget(index),
             // Not reachable today; silent it would be a pad stuck holding a refused seat.
@@ -250,6 +289,14 @@ impl Seating {
     pub fn reset(&mut self) {
         self.assigner.reset();
     }
+}
+
+/// `eventN`'s N, so pads made one after another keep that order.
+fn node_number(pad: &Pad) -> u32 {
+    pad.event()
+        .strip_prefix("event")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -292,13 +339,13 @@ mod tests {
     fn opening_without_a_length_leaves_the_one_already_set() {
         let mut seating = Seating::with_hold(1.5);
         assert_eq!(seating.hold_seconds(), 1.5);
-        seating.open(4, None);
+        seating.open(4, None, None);
         assert_eq!(
             seating.hold_seconds(),
             1.5,
             "a caller who did not ask reset it"
         );
-        seating.open(4, Some(0.5));
+        seating.open(4, Some(0.5), None);
         assert_eq!(seating.hold_seconds(), 0.5);
         // Closing frees the pads; the length is a setting, not a claim.
         seating.close();
@@ -308,7 +355,7 @@ mod tests {
     #[test]
     fn closing_lets_go_of_everything() {
         let mut seating = Seating::default();
-        seating.open(4, None);
+        seating.open(4, None, None);
         assert!(seating.is_open());
         assert_eq!(seating.seats(), 4);
         seating.close();
@@ -320,14 +367,14 @@ mod tests {
     #[test]
     fn opening_with_no_seats_still_has_one() {
         let mut seating = Seating::default();
-        seating.open(0, None);
+        seating.open(0, None, None);
         assert_eq!(seating.seats(), 1);
     }
 
     #[test]
     fn the_same_set_of_pads_is_not_a_change() {
         let mut seating = Seating::default();
-        seating.open(4, None);
+        seating.open(4, None, None);
         // Nodes no machine has, so nothing opens here or on a build machine.
         let present = [pad("event90001"), pad("event90002")];
         assert!(
@@ -351,5 +398,67 @@ mod tests {
             !seating.refresh(present.to_vec(), 0.0),
             "a pad that cannot be opened must not be reopened every tick"
         );
+    }
+
+    fn named(event: &str, name: &str) -> Pad {
+        Pad {
+            name: name.to_owned(),
+            ..pad(event)
+        }
+    }
+
+    fn arriving(pads: Vec<Pad>) -> Seating {
+        let mut seating = Seating::default();
+        seating.open(4, None, Some(vec!["Sunshine ".to_owned()]));
+        seating.pads = pads;
+        seating
+    }
+
+    #[test]
+    fn named_pads_take_seats_in_the_order_their_nodes_were_made() {
+        let seating = arriving(vec![
+            named("event12", "Sunshine X-Box Series pad"),
+            named("event3", "Xbox Wireless Controller"),
+            named("event9", "Sunshine X-Box Series pad"),
+        ]);
+        assert_eq!(seating.arrivals(&[]), vec![2, 0], "event9 before event12");
+        assert_eq!(
+            seating.arrivals(&[2]),
+            vec![0],
+            "a pad held to a claim is not claimed twice"
+        );
+    }
+
+    #[test]
+    fn no_prefixes_seats_nobody_on_arrival() {
+        let mut seating = arriving(vec![named("event9", "Sunshine X-Box Series pad")]);
+        seating.open(4, None, Some(Vec::new()));
+        assert!(seating.arrivals(&[]).is_empty());
+        seating.open(4, None, None);
+        assert!(
+            seating.arrivals(&[]).is_empty(),
+            "omitted keeps the empty list"
+        );
+    }
+
+    #[test]
+    fn an_arrival_turned_away_is_not_offered_a_seat_every_tick() {
+        let mut seating = arriving(vec![named("event9", "Sunshine X-Box Series pad")]);
+        seating.forget(std::path::Path::new("/dev/input/event9"));
+        assert!(seating.arrivals(&[]).is_empty());
+        seating.close();
+        seating.pads = vec![named("event9", "Sunshine X-Box Series pad")];
+        assert_eq!(
+            seating.arrivals(&[]),
+            vec![0],
+            "closing forgets who was turned away"
+        );
+    }
+
+    #[test]
+    fn arrivals_play_without_a_capture() {
+        let seating = arriving(Vec::new());
+        assert!(seating.arrives(&named("event9", "Sunshine X-Box Series pad")));
+        assert!(!seating.arrives(&named("event3", "Xbox Wireless Controller")));
     }
 }
