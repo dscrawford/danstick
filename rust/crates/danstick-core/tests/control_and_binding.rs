@@ -41,7 +41,7 @@ fn the_canonical_names_are_still_the_ones_the_python_wrote_to_disk() {
 }
 
 #[test]
-fn what_was_added_after_the_python_is_the_left_stick_then_the_xbox_extras() {
+fn what_was_added_after_the_python_is_the_left_stick_the_pad_extras_then_the_paddles() {
     let names: Vec<&str> = CANONICAL_ORDER
         .iter()
         .skip(PYTHON_NAMES.len())
@@ -59,6 +59,10 @@ fn what_was_added_after_the_python_is_the_left_stick_then_the_xbox_extras() {
             "guide",
             "misc1",
             "touchpad",
+            "paddle1",
+            "paddle2",
+            "paddle3",
+            "paddle4",
         ]
     );
 }
@@ -80,7 +84,7 @@ fn canonical_order_is_a_permutation_of_every_control() {
     assert_eq!(ordered, all);
     assert_eq!(
         ordered.len(),
-        27,
+        31,
         "a control missing from the order is never written out"
     );
     for control in Control::ALL {
@@ -127,7 +131,8 @@ fn a_name_that_differs_only_in_case_or_whitespace_is_refused() {
 fn a_name_from_a_neighbouring_vocabulary_is_refused() {
     // SDL field names, RetroArch keys and SDL controls danstick does not model.
     for name in [
-        "paddle1",
+        "paddle5",
+        "misc2",
         "dpadup",
         "dpad_up",
         "rightstick-up",
@@ -146,11 +151,11 @@ fn a_name_from_a_neighbouring_vocabulary_is_refused() {
 
 #[test]
 fn the_refusal_names_the_string_it_refused() {
-    let error = "paddle1"
+    let error = "paddle5"
         .parse::<Control>()
-        .expect_err("paddle1 is not a control");
-    assert_eq!(error, UnknownControl("paddle1".to_owned()));
-    assert_eq!(error.to_string(), "\"paddle1\" is not a canonical control");
+        .expect_err("paddle5 is not a control");
+    assert_eq!(error, UnknownControl("paddle5".to_owned()));
+    assert_eq!(error.to_string(), "\"paddle5\" is not a canonical control");
     let padded = " a"
         .parse::<Control>()
         .expect_err("a padded name is not a control");
@@ -169,7 +174,7 @@ fn sdl_field_is_total_and_injective() {
             panic!("{control} and {other} both write the SDL field {field:?}");
         }
     }
-    assert_eq!(seen.len(), 27);
+    assert_eq!(seen.len(), 31);
 }
 
 #[test]
@@ -178,7 +183,15 @@ fn retroarch_key_is_injective_and_missing_only_where_the_retropad_has_no_button(
     for control in Control::ALL {
         let Some(key) = control.retroarch_key() else {
             assert!(
-                matches!(control, Control::Misc1 | Control::Touchpad),
+                matches!(
+                    control,
+                    Control::Misc1
+                        | Control::Touchpad
+                        | Control::Paddle1
+                        | Control::Paddle2
+                        | Control::Paddle3
+                        | Control::Paddle4
+                ),
                 "{control} has no RetroArch key"
             );
             continue;
@@ -322,7 +335,7 @@ fn every_control_serialises_as_its_own_on_disk_name() {
 #[test]
 fn deserialising_an_unknown_name_fails_rather_than_defaulting_to_a_button() {
     // Defaulting would bind the user's press to whichever control sorted.
-    for raw in ["\"paddle1\"", "\"A\"", "\"\"", "\"dpUp\""] {
+    for raw in ["\"paddle5\"", "\"A\"", "\"\"", "\"dpUp\""] {
         let parsed: Result<Control, _> = serde_json::from_str(raw);
         assert!(parsed.is_err(), "{raw} deserialized");
     }

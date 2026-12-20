@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// Every command the socket accepts.
-pub const COMMANDS: [&str; 28] = [
+pub const COMMANDS: [&str; 29] = [
     "begin",
     "reset",
     "accept",
@@ -32,6 +32,7 @@ pub const COMMANDS: [&str; 28] = [
     "native",
     "port",
     "hold",
+    "forget",
 ];
 
 /// A parsed command, with its arguments already coerced.
@@ -142,6 +143,12 @@ pub enum Command {
     /// Hold every seat's clone at rest, for as long as the connection, or let them all go.
     Hold {
         open: bool,
+    },
+    /// Drop one control's stored inputs under a scope, or the scope's whole walk with no control.
+    Forget {
+        player: i64,
+        scope: String,
+        control: Option<String>,
     },
     /// Change how slots are published; a field left out keeps what is in force.
     Slots(crate::slots::Change),
@@ -345,6 +352,11 @@ impl Command {
                     None => true,
                     Some(_) => return Err(Refused::NotANumber { field: "open" }),
                 },
+            },
+            "forget" => Command::Forget {
+                player: number("player", 0)?,
+                scope: label("scope")?,
+                control: Some(text("control")).filter(|control| !control.is_empty()),
             },
             other => return Err(Refused::Unknown(other.to_owned())),
         })

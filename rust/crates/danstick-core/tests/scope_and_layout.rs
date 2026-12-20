@@ -553,10 +553,17 @@ fn every_canonical_name_in_every_layout_is_spellable_by_both_consumers() {
                 "{} / {control} has no SDL field",
                 layout.id
             );
-            // Share, mute and the touchpad have no RetroPad button; a layout that wants one names a key.
+            // No RetroPad button for these; a layout that wants one names a key.
             assert!(
-                matches!(control, Control::Misc1 | Control::Touchpad)
-                    || layout.retroarch_keys().contains_key(&control)
+                matches!(
+                    control,
+                    Control::Misc1
+                        | Control::Touchpad
+                        | Control::Paddle1
+                        | Control::Paddle2
+                        | Control::Paddle3
+                        | Control::Paddle4
+                ) || layout.retroarch_keys().contains_key(&control)
                     || control.retroarch_key().is_some(),
                 "{} / {control} has no RetroArch key",
                 layout.id
@@ -687,7 +694,8 @@ fn consoles_preserves_catalogue_order() {
             "wiiu",
             "genesis",
             "xboxseries",
-            "ps4"
+            "ps4",
+            "steam"
         ]
     );
 }
@@ -1183,7 +1191,8 @@ fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_four_more()
             "switch",
             "wiiu",
             "xboxseries",
-            "ps4"
+            "ps4",
+            "steam"
         ]
     );
     // Which of the two it is, is in the label and nowhere else.
@@ -1195,6 +1204,7 @@ fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_four_more()
         ("wiiu", "Right stick up"),
         ("xboxseries", "Right stick up"),
         ("ps4", "Right stick up"),
+        ("steam", "Right stick up"),
     ] {
         let label = layout::get(id)
             .controls
@@ -1220,7 +1230,8 @@ fn every_pad_with_an_analog_stick_asks_about_all_four_of_its_halves() {
             "switch",
             "wiiu",
             "xboxseries",
-            "ps4"
+            "ps4",
+            "steam"
         ]
     );
     for id in &with_left {
@@ -1355,24 +1366,32 @@ fn a_layout_naming_a_control_the_vocabulary_does_not_have_is_rejected() {
     let json = r#"{
         "id": "typo",
         "label": "Typo",
-        "controls": [{"canonical": "paddle1", "label": "Paddle", "x": 0.5, "y": 0.5}]
+        "controls": [{"canonical": "paddle5", "label": "Paddle", "x": 0.5, "y": 0.5}]
     }"#;
     assert!(
         serde_json::from_str::<Layout>(json).is_err(),
-        "\"paddle1\" was accepted"
+        "\"paddle5\" was accepted"
     );
 }
+
+/// The back buttons, which only a Steam Deck or Steam Controller has.
+const PADDLES: [Control; 4] = [
+    Control::Paddle1,
+    Control::Paddle2,
+    Control::Paddle3,
+    Control::Paddle4,
+];
 
 #[test]
 fn the_xbox_series_walk_asks_for_every_button_on_the_pad() {
     let order = layout::get("xboxseries").order();
     assert_eq!(
         order.len(),
-        Control::ALL.len() - 1,
-        "a Series pad has all but a touchpad"
+        Control::ALL.len() - 5,
+        "a Series pad has all but a touchpad and paddles"
     );
     for control in Control::ALL {
-        if control != Control::Touchpad {
+        if control != Control::Touchpad && !PADDLES.contains(&control) {
             assert!(order.contains(&control), "xboxseries is missing {control}");
         }
     }
@@ -1383,8 +1402,60 @@ fn the_xbox_series_walk_asks_for_every_button_on_the_pad() {
 #[test]
 fn the_ps4_walk_asks_for_every_button_on_the_pad() {
     let order = layout::get("ps4").order();
-    assert_eq!(order.len(), Control::ALL.len(), "a DualSense has all 27");
+    assert_eq!(
+        order.len(),
+        Control::ALL.len() - 4,
+        "a DualSense has all but paddles"
+    );
     for control in Control::ALL {
-        assert!(order.contains(&control), "ps4 is missing {control}");
+        if !PADDLES.contains(&control) {
+            assert!(order.contains(&control), "ps4 is missing {control}");
+        }
+    }
+}
+
+#[test]
+fn a_steam_pads_own_walk_asks_for_its_back_buttons_last_left_before_right() {
+    let steam = layout::for_icon("steam");
+    assert_eq!(
+        steam.id, "steam",
+        "a Deck's or Steam Controller's own layout"
+    );
+    let order = steam.order();
+    assert_eq!(order.len(), Control::ALL.len() - 1, "all but a touchpad");
+    assert_eq!(
+        order[order.len() - 4..],
+        [
+            Control::Paddle2,
+            Control::Paddle1,
+            Control::Paddle4,
+            Control::Paddle3
+        ],
+        "L4, R4, L5, R5"
+    );
+    let label = |control: Control| {
+        steam
+            .controls
+            .iter()
+            .find(|entry| entry.canonical == control)
+            .map(|entry| entry.label.clone())
+            .unwrap_or_default()
+    };
+    assert!(label(Control::Paddle1).starts_with("R4"));
+    assert!(label(Control::Paddle2).starts_with("L4"));
+    assert!(label(Control::Paddle3).starts_with("R5"));
+    assert!(label(Control::Paddle4).starts_with("L5"));
+}
+
+#[test]
+fn no_other_layout_asks_for_a_paddle() {
+    for layout in layout::all().iter().filter(|layout| layout.id != "steam") {
+        for control in PADDLES {
+            assert!(
+                !layout.order().contains(&control),
+                "{} asks for {control}",
+                layout.id
+            );
+        }
     }
 }

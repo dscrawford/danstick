@@ -41,10 +41,15 @@ pub enum Control {
     Misc1,
     /// A DualShock 4 or DualSense touchpad pressed as a button.
     Touchpad,
+    /// SDL's paddles, the back buttons: a Steam Deck's R4, L4, R5 and L5 in that order.
+    Paddle1,
+    Paddle2,
+    Paddle3,
+    Paddle4,
 }
 
 /// Every control in mapping order: appended to, never reordered.
-pub const CANONICAL_ORDER: [Control; 27] = [
+pub const CANONICAL_ORDER: [Control; 31] = [
     Control::A,
     Control::B,
     Control::X,
@@ -72,11 +77,15 @@ pub const CANONICAL_ORDER: [Control; 27] = [
     Control::Guide,
     Control::Misc1,
     Control::Touchpad,
+    Control::Paddle1,
+    Control::Paddle2,
+    Control::Paddle3,
+    Control::Paddle4,
 ];
 
 impl Control {
     /// Every control, in mapping order.
-    pub const ALL: [Control; 27] = CANONICAL_ORDER;
+    pub const ALL: [Control; 31] = CANONICAL_ORDER;
 
     /// danstick's name for this control (used in profiles, layouts, wire protocol).
     pub const fn as_str(self) -> &'static str {
@@ -108,6 +117,10 @@ impl Control {
             Control::Guide => "guide",
             Control::Misc1 => "misc1",
             Control::Touchpad => "touchpad",
+            Control::Paddle1 => "paddle1",
+            Control::Paddle2 => "paddle2",
+            Control::Paddle3 => "paddle3",
+            Control::Paddle4 => "paddle4",
         }
     }
 
@@ -141,6 +154,10 @@ impl Control {
             Control::Guide => "guide",
             Control::Misc1 => "misc1",
             Control::Touchpad => "touchpad",
+            Control::Paddle1 => "paddle1",
+            Control::Paddle2 => "paddle2",
+            Control::Paddle3 => "paddle3",
+            Control::Paddle4 => "paddle4",
         }
     }
 
@@ -173,7 +190,12 @@ impl Control {
             Control::LeftStick => "input_l3_btn",
             Control::RightStick => "input_r3_btn",
             Control::Guide => "input_menu_toggle_btn",
-            Control::Misc1 | Control::Touchpad => return None,
+            Control::Misc1
+            | Control::Touchpad
+            | Control::Paddle1
+            | Control::Paddle2
+            | Control::Paddle3
+            | Control::Paddle4 => return None,
         })
     }
 }
@@ -264,7 +286,7 @@ mod tests {
 
     #[test]
     fn unknown_names_are_rejected_rather_than_guessed() {
-        assert!("paddle1".parse::<Control>().is_err());
+        assert!("paddle5".parse::<Control>().is_err());
         assert!("".parse::<Control>().is_err());
         assert!(
             "A".parse::<Control>().is_err(),

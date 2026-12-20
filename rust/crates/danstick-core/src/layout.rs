@@ -92,6 +92,7 @@ const LAYOUT_FILES: &[(&str, &str)] = &[
         include_str!("../data/layouts/xboxseries.json"),
     ),
     ("ps4", include_str!("../data/layouts/ps4.json")),
+    ("steam", include_str!("../data/layouts/steam.json")),
 ];
 
 struct Catalogue {

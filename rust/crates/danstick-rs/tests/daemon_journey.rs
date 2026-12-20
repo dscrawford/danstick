@@ -164,6 +164,12 @@ const BINDER: PadId = PadId {
     pid: 0x0011,
     only: "RSTESTBIND",
 };
+/// A pad with a Deck's keys: xpad's buttons, the d-pad as keys, and hid-steam's four grips.
+const GRIPPER: PadId = PadId {
+    name: "DANSTICK RSTESTGRIP",
+    pid: 0x0038,
+    only: "RSTESTGRIP",
+};
 /// A Valve-vendor pad beside a Valve-vendor keyboard, the Puck's lizard shape.
 const SIBLING: PadId = PadId {
     name: "DANSTICK RSTESTSIB pad",
@@ -337,9 +343,19 @@ impl TestPad {
         TestPad::with_id(id.name, PAD_VID, id.pid)
     }
 
+    /// A Deck's keys, its back buttons on hid-steam's grip codes 0x224..0x227.
+    fn with_grips(id: PadId) -> TestPad {
+        let codes = (FIRST_KEY..FIRST_KEY + KEY_COUNT).chain(0x220..0x228);
+        TestPad::with_keys(id.name, PAD_VID, id.pid, codes)
+    }
+
     fn with_id(name: &str, vid: u16, pid: u16) -> TestPad {
+        TestPad::with_keys(name, vid, pid, FIRST_KEY..FIRST_KEY + KEY_COUNT)
+    }
+
+    fn with_keys(name: &str, vid: u16, pid: u16, codes: impl Iterator<Item = u16>) -> TestPad {
         let mut keys = AttributeSet::<KeyCode>::new();
-        for code in FIRST_KEY..FIRST_KEY + KEY_COUNT {
+        for code in codes {
             keys.insert(KeyCode::new(code));
         }
         let stick = AbsInfo::new(128, 0, 255, 0, 0, 0);
@@ -2864,6 +2880,120 @@ fn one_control_is_bound_on_its_own_and_can_take_a_second_input() {
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0], first, "the first input is exactly what it was");
     assert_ne!(listed[1], first, "and the second is a different input");
+
+    drop(daemon);
+    drop(pad);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Whether `clone` reports `code` at `value` within `seconds`.
+fn clone_reports(clone: &mut evdev::Device, code: u16, value: i32, seconds: f64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs_f64(seconds);
+    while Instant::now() < deadline {
+        if let Ok(events) = clone.fetch_events() {
+            if events
+                .filter(|e| e.event_type() == EventType::KEY)
+                .any(|e| e.code() == code && e.value() == value)
+            {
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+/// danstick#9: a back button added to A presses A on the clone, is named in the
+/// `mapping` that ends the run, and goes again with `forget`.
+#[test]
+fn a_back_button_added_to_a_presses_a_until_it_is_forgotten() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    const R4: u16 = 0x225;
+    let _guard = LiveGuard::new(GRIPPER);
+    let root = std::env::temp_dir().join(format!("danstick-grip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let mut pad = TestPad::with_grips(GRIPPER);
+    let mut daemon = Daemon::start(&root, GRIPPER);
+    daemon.seat_by_hold(&mut pad);
+    let clone_path = danstick_input::pad::clone_nodes()
+        .get("danstick Player 1")
+        .cloned()
+        .expect("player 1's clone");
+    let mut clone = evdev::Device::open(&clone_path).expect("player 1's clone");
+    clone.set_nonblocking(true).expect("nonblocking");
+
+    pad.emit(EventType::KEY.0, R4, 1);
+    assert!(
+        !clone_reports(&mut clone, FIRST_KEY, 1, 0.5),
+        "R4 pressed A before anything was bound"
+    );
+    pad.emit(EventType::KEY.0, R4, 0);
+
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "bind", "player": 1, "control": "a", "add": true}));
+    daemon
+        .wait_for(
+            "mapping",
+            |e| e["done"] == false && e["control"] == "a",
+            5.0,
+        )
+        .expect("the wizard asked for a");
+    pad.tap(R4);
+    let done = daemon
+        .wait_for("mapping", |e| e["done"] == true, 5.0)
+        .expect("R4 ended the run")
+        .clone();
+    assert_eq!(done["input"], "paddle1", "the run names R4: {done}");
+    let profile = only_profile(&daemon.profiles);
+    assert!(
+        profile["buttons"]["a"].is_array(),
+        "R4 is A's second input: {profile}"
+    );
+    daemon.pump(0.5);
+
+    while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
+    pad.emit(EventType::KEY.0, R4, 1);
+    assert!(
+        clone_reports(&mut clone, FIRST_KEY, 1, 1.0),
+        "R4 did not press A"
+    );
+    pad.emit(EventType::KEY.0, R4, 0);
+    assert!(
+        clone_reports(&mut clone, FIRST_KEY, 0, 1.0),
+        "A stayed down"
+    );
+
+    // A pad whose layout has no back buttons cannot walk one alone.
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "bind", "player": 1, "control": "paddle1"}));
+    daemon
+        .wait_for("error", |_| true, 5.0)
+        .expect("the generic layout has no paddle1");
+
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "forget", "player": 1, "scope": "", "control": "a"}));
+    daemon
+        .wait_for("state", |_| true, 5.0)
+        .expect("forget is answered by state");
+    assert!(daemon.last("error").is_none(), "{:?}", daemon.last("error"));
+    daemon.pump(0.5);
+    while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
+    pad.emit(EventType::KEY.0, R4, 1);
+    assert!(
+        !clone_reports(&mut clone, FIRST_KEY, 1, 0.5),
+        "R4 still pressed A after forget"
+    );
+    pad.emit(EventType::KEY.0, R4, 0);
+
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "forget", "player": 1, "scope": "", "control": "a"}));
+    daemon
+        .wait_for("error", |_| true, 5.0)
+        .expect("nothing is left to forget");
 
     drop(daemon);
     drop(pad);

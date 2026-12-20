@@ -228,6 +228,11 @@ pub fn mapping_done(run: Option<&MappingRun>, stored: bool) -> Value {
         "control": "",
         "label": "",
         "captured": {},
+        "input": run
+            .filter(|_| stored)
+            .and_then(MappingRun::heard_paddle)
+            .map(|paddle| paddle.to_string())
+            .unwrap_or_default(),
     })
 }
 

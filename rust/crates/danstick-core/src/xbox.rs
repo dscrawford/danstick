@@ -546,7 +546,12 @@ impl Translator {
             Control::Guide => (EV_KEY, 0x13C, digital(control)),
             Control::LeftStick => (EV_KEY, 0x13D, digital(control)),
             Control::RightStick => (EV_KEY, 0x13E, digital(control)),
-            Control::Misc1 | Control::Touchpad => return None,
+            Control::Misc1
+            | Control::Touchpad
+            | Control::Paddle1
+            | Control::Paddle2
+            | Control::Paddle3
+            | Control::Paddle4 => return None,
         })
     }
 
@@ -783,6 +788,47 @@ mod tests {
             Faces::Positional,
         );
         assert!(t.translate(EV_KEY, 0x120, 1).is_empty());
+    }
+
+    /// A Deck's A and B, then its upper grips L4 (0x224) and R4 (0x225): buttons 0..3.
+    const DECK_KEYS: [u16; 4] = [0x130, 0x131, 0x224, 0x225];
+
+    #[test]
+    fn a_walked_paddle_presses_nothing_on_the_clone() {
+        let mut bindings = BTreeMap::new();
+        bindings.insert(Control::A, Binding::button(0));
+        bindings.insert(Control::Paddle1, Binding::button(3));
+        let mut t = Translator::new(
+            &DECK_KEYS,
+            &BTreeMap::new(),
+            &bindings,
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
+        assert!(t.translate(EV_KEY, 0x225, 1).is_empty());
+    }
+
+    #[test]
+    fn a_paddle_added_to_a_presses_a_on_the_clone() {
+        let mut bindings = BTreeMap::new();
+        bindings.insert(Control::A, Binding::button(0));
+        bindings.insert(Control::Paddle1, Binding::button(3));
+        let mut extras = BTreeMap::new();
+        extras.insert(Control::A, vec![Binding::button(3)]);
+        let mut t = Translator::new(
+            &DECK_KEYS,
+            &BTreeMap::new(),
+            &bindings,
+            &extras,
+            Faces::Positional,
+        );
+        let pressed = |out: Vec<Out>| out.iter().map(|o| (o.code, o.value)).collect::<Vec<_>>();
+        assert_eq!(pressed(t.translate(EV_KEY, 0x225, 1)), [(0x130, 1)]);
+        assert_eq!(pressed(t.translate(EV_KEY, 0x225, 0)), [(0x130, 0)]);
+        assert!(
+            t.translate(EV_KEY, 0x224, 1).is_empty(),
+            "L4 was never added to anything"
+        );
     }
 
     /// Both sticks as a generic walk captures them: each direction a half of one axis.

@@ -74,6 +74,7 @@ pub fn guessed_fields(
 ) -> Fields {
     if let Some(mut known) = crate::standard::standard_fields(keys, axis_codes, axes, faces) {
         known.extend(&stick_and_dpad_fields(axis_codes, keys, axes));
+        known.extend(&crate::standard::paddle_fields(keys));
         return known;
     }
     let mut sorted: Vec<u16> = keys.to_vec();
@@ -86,6 +87,7 @@ pub fn guessed_fields(
         }
     }
     fields.extend(&stick_and_dpad_fields(axis_codes, keys, axes));
+    fields.extend(&crate::standard::paddle_fields(keys));
     fields
 }
 
@@ -206,6 +208,20 @@ mod tests {
         assert_eq!(fields.get("guide"), Some("b6"), "BTN_MODE");
         assert_eq!(fields.get("dpup"), Some("h0.1"));
         assert_eq!(fields.get("leftx"), Some("a0"));
+    }
+
+    #[test]
+    fn a_decks_grips_are_its_paddles_and_nobody_elses_keys_are() {
+        let mut keys: Vec<u16> = vec![0x130, 0x131, 0x133, 0x134, 0x13A, 0x13B];
+        keys.extend(0x224..0x228);
+        let fields = guessed_fields(&keys, &[], None, crate::standard::Faces::Xpad);
+        // Buttons 0..5 are the faces, back and start; the grips follow in code order.
+        assert_eq!(fields.get("paddle2"), Some("b6"), "L4, BTN_GRIPL");
+        assert_eq!(fields.get("paddle1"), Some("b7"), "R4, BTN_GRIPR");
+        assert_eq!(fields.get("paddle4"), Some("b8"), "L5, BTN_GRIPL2");
+        assert_eq!(fields.get("paddle3"), Some("b9"), "R5, BTN_GRIPR2");
+        let plain = guessed_fields(&keys[..6], &[], None, crate::standard::Faces::Xpad);
+        assert!(plain.get("paddle1").is_none());
     }
 
     #[test]

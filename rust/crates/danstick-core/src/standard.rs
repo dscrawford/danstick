@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use crate::binding::sdl_button_index;
 use crate::fields::Fields;
 use crate::sdl::AxisSpan;
+use crate::Control;
 
 /// Kernel gamepad buttons: codes named by position, controls by Xbox lettering.
 pub const STANDARD_BUTTONS: [(u16, &str); 13] = [
@@ -22,6 +23,33 @@ pub const STANDARD_BUTTONS: [(u16, &str); 13] = [
     (0x13D, "leftstick"),     // BTN_THUMBL
     (0x13E, "rightstick"),    // BTN_THUMBR
 ];
+
+/// hid-steam's grips (BTN_GRIPL, BTN_GRIPR, BTN_GRIPL2, BTN_GRIPR2): a Deck's L4, R4, L5, R5.
+pub const GRIPS: [(u16, Control); 4] = [
+    (0x224, Control::Paddle2),
+    (0x225, Control::Paddle1),
+    (0x226, Control::Paddle4),
+    (0x227, Control::Paddle3),
+];
+
+/// The paddle a key code is, on every pad: only hid-steam writes the grip codes.
+pub fn paddle_for(code: u16) -> Option<Control> {
+    GRIPS
+        .iter()
+        .find(|(grip, _)| *grip == code)
+        .map(|(_, control)| *control)
+}
+
+/// SDL's paddle fields for the grips a pad has.
+pub fn paddle_fields(keys: &[u16]) -> Fields {
+    let mut fields = Fields::new();
+    for (code, control) in GRIPS {
+        if let Some(index) = sdl_button_index(keys, code) {
+            fields.insert(control.sdl_field(), format!("b{index}"));
+        }
+    }
+    fields
+}
 
 /// Which of 0x133 and 0x134 is the left face button, by the driver family a pad comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

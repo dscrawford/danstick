@@ -457,6 +457,17 @@ PS button), `misc1` is the DualSense's mute, and `touchpad` is the pad pressed
 as a button. A 360 clone and RetroArch say nothing for `touchpad`, as for
 `misc1`.
 
+**Back buttons: `paddle1` to `paddle4`, and the `steam` walk.** SDL's paddles
+are controls 28 to 31: on a Steam Deck `paddle1` is R4, `paddle2` L4,
+`paddle3` R5 and `paddle4` L5. hid-steam reports them on the grip codes
+`0x224`..`0x227`, and a pad with those codes has them in its guessed SDL line,
+named as SDL names them. The `steam` layout is a Deck's or Steam Controller's
+own walk: everything the `xboxseries` walk asks, under the Deck's labels, then
+L4, R4, L5 and R5. A 360 clone and RetroArch say nothing for a paddle, so one
+does something in a game when it is **a second input** for a control the game
+has (`bind` with `add`): "R4 also presses A". A mirror clone carries the
+paddle's own code across as well.
+
 ## Mapping, choosing a layout, and calibrating without a session
 
 `map`, `choose_layout`, `choose_scope`, `map_for_game` and `calibrate` are legal
@@ -678,6 +689,27 @@ every emulator's config -- because the virtual pad still has one button for
 that control. A file with no second inputs is byte-for-byte what it was, so
 a rollback keeps working. Re-running the wizard keeps a control's second
 inputs, unless the new capture gave that input to some control as a first.
+
+The `mapping` that ends a run (`"done": true`) carries `input`: the back button
+the press was (`"paddle1"`), or `""` for any other input or a run that stored
+nothing. A front-end names a second input with it -- "A + R4" -- without
+knowing the pad's button numbering.
+
+## `forget`: one control's inputs, or one scope's walk
+
+```json
+{"cmd": "forget", "player": 1, "scope": "console:xboxseries", "control": "a"}
+{"cmd": "forget", "player": 1, "scope": "game:env-n64-usa_donkey_kong_64"}
+```
+
+With `control`, that control's stored inputs under `scope` go, second inputs
+included, and it resolves as it would with nothing stored there: the next
+scope down, then the pad's own. Without it, the pad's whole walk under `scope`
+goes. `""` is the default scope. Legal with no session open; no pad is grabbed
+and no picker opens. The clone is driven again from what is left and the
+answer is `state`. An `error` for an unseated player, a name no control
+answers to, or nothing stored there. Unlike `forget_pad`, every other scope
+is left alone.
 
 ## Seats that exist before the people do: `reserve`
 
