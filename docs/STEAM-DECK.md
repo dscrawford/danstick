@@ -50,14 +50,14 @@ Four things, all measured, all in `fakepad::STEAM_DECK`:
 | d-pad | `ABS_HAT0X/Y`, -1..1 | `BTN_DPAD_UP..RIGHT`, four keys |
 | `ABS_HAT0X/Y` | the d-pad | **the left trackpad**, -32767..32767 |
 | triggers | `ABS_Z`/`ABS_RZ`, 0..255 | `ABS_HAT2Y`/`ABS_HAT2X`, 0..32767 |
-| x and y | `BTN_WEST`/`BTN_NORTH` | **each other's codes** |
+| x and y | `BTN_X`/`BTN_Y` (0x133/0x134) | the same codes |
 
-The last one is the one that bites. `hid-steam` writes `BTN_X` for the west
-button, and `BTN_X` *is* `BTN_NORTH` — the legacy spelling of a positional
-code. Anything that reads the codes positionally, danstick included, comes out
-with X and Y the wrong way round. SDL does not, because it has an entry for
-this GUID in its built-in database, and that entry says `x:b5,y:b6` where
-danstick's guess says `y:b5,x:b6`.
+X and Y bit too, and not only here. `hid-steam` writes `BTN_X` for the west
+button, as xpad does, and `BTN_X` *is* `BTN_NORTH` — the legacy spelling of a
+positional code. danstick used to read every pad positionally and swapped X
+and Y on all of them; it now reads by the vendor, as SDL does: Sony and
+Nintendo by position, everyone else by xpad's names (`standard::Faces`,
+danstick#7).
 
 `ABS_HAT0X/Y` was the other one that bit, and it is fixed: `guess.rs` now
 refuses a hat that is not -1..1, so the d-pad comes from the keys and not from
@@ -68,7 +68,7 @@ the trackpad the player's left thumb rests on.
 `rust/crates/danstick-input/tests/steam_deck.rs` holds the fixture against SDL's
 own database line for the same GUID, and asserts:
 
-* the two agree on every control but four, named in the test;
+* the two agree on every control but the two triggers, named in the test;
 * the d-pad comes from keys, and a real hat still reads as a d-pad;
 * the grips are SDL's four paddles, in the order the fixture names them;
 * the triggers are the digital `BTN_TL2`/`BTN_TR2`, and why.
@@ -80,13 +80,6 @@ Deck at the same time. Its sticks stop at -32767, not xpad's -32768 — the
 fixture used to claim it was byte-for-byte xpad's table, and it is not.
 
 ## What is not done
-
-**The x/y swap is recorded, not corrected.** danstick's guess is wrong for this
-model and the test pins that it is wrong. It is right where it matters: the
-daemon's `fallback_line_for` asks SDL's database first
-(`publish::carried`), and SDL knows this device. A shipped per-model override
-would close the gap for the paths that guess directly; there is no such table
-in danstick today.
 
 **The triggers are digital.** SDL binds them to `a9`/`a8`, counting
 `ABS_HAT2X/Y` among the axes because their range is not a hat's.

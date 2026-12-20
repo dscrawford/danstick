@@ -21,10 +21,15 @@ fn spans(fixture: &Fixture) -> BTreeMap<u16, AxisSpan> {
 
 fn guessed(fixture: &Fixture) -> BTreeMap<String, String> {
     let spans = spans(fixture);
-    danstick_core::guess::guessed_fields(&fixture.key_codes(), &fixture.abs_codes(), Some(&spans))
-        .iter()
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect()
+    danstick_core::guess::guessed_fields(
+        &fixture.key_codes(),
+        &fixture.abs_codes(),
+        Some(&spans),
+        danstick_core::standard::Faces::of_vendor(fixture.vid),
+    )
+    .iter()
+    .map(|(name, value)| (name.clone(), value.clone()))
+    .collect()
 }
 
 /// The version byte the Deck's USB descriptor carries; part of the GUID.
@@ -81,7 +86,7 @@ fn danstick_and_sdl_agree_about_a_deck_except_where_this_test_says_they_do_not()
         .collect();
     assert_eq!(
         disagree,
-        BTreeSet::from(["x", "y", "lefttrigger", "righttrigger"]),
+        BTreeSet::from(["lefttrigger", "righttrigger"]),
         "danstick's guess drifted from SDL somewhere new"
     );
 
@@ -99,17 +104,15 @@ fn danstick_and_sdl_agree_about_a_deck_except_where_this_test_says_they_do_not()
 }
 
 #[test]
-fn a_decks_x_and_y_land_on_each_others_buttons() {
+fn a_decks_x_and_y_land_where_sdl_puts_them() {
     let ours = guessed(&STEAM_DECK);
     let theirs = sdl_deck();
-    // hid-steam writes BTN_X for the west button, and BTN_X is BTN_NORTH.
+    // hid-steam writes BTN_X for the west button, as xpad does (danstick#7).
     assert_eq!(theirs.get("x").map(String::as_str), Some("b5"));
     assert_eq!(theirs.get("y").map(String::as_str), Some("b6"));
-    assert_eq!(ours.get("x").map(String::as_str), Some("b6"));
-    assert_eq!(ours.get("y").map(String::as_str), Some("b5"));
-    assert_eq!(ours["x"], theirs["y"]);
-    assert_eq!(ours["y"], theirs["x"]);
-    // An Xbox pad, whose codes mean what they say, comes out the right way up.
+    assert_eq!(ours["x"], theirs["x"]);
+    assert_eq!(ours["y"], theirs["y"]);
+    // An Xbox pad: BTN_X (0x133) is X, BTN_Y (0x134) is Y.
     let xbox = guessed(&XBOX_360);
     let index = |code: u16| {
         format!(
@@ -121,12 +124,8 @@ fn a_decks_x_and_y_land_on_each_others_buttons() {
                 .expect("a code the pad has")
         )
     };
-    assert_eq!(
-        xbox["x"],
-        index(0x134),
-        "BTN_WEST is x on a pad that means it"
-    );
-    assert_eq!(xbox["y"], index(0x133), "BTN_NORTH is y");
+    assert_eq!(xbox["x"], index(0x133), "xpad sends BTN_X for X");
+    assert_eq!(xbox["y"], index(0x134), "and BTN_Y for Y");
 }
 
 #[test]

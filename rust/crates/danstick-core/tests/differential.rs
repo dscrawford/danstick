@@ -634,7 +634,12 @@ fn an_unmapped_pad_is_guessed_at_identically() {
         if standard::is_standard(&keys) {
             continue;
         }
-        let fields = guess::guessed_fields(&keys, &u16s(&input["axis_codes"]), None);
+        let fields = guess::guessed_fields(
+            &keys,
+            &u16s(&input["axis_codes"]),
+            None,
+            standard::Faces::Positional,
+        );
         assert_eq!(ordered(&fields), pairs(&case["out"]), "for {input}");
     }
 }
@@ -644,7 +649,7 @@ fn the_python_guessed_a_standard_pad_wrongly_and_danstick_does_not() {
     let keys: Vec<u16> = vec![
         0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13A, 0x13B, 0x13C, 0x13D, 0x13E,
     ];
-    let ours = guess::guessed_fields(&keys, &[], None);
+    let ours = guess::guessed_fields(&keys, &[], None, standard::Faces::Xpad);
     let theirs = [
         ("a", "b0"),
         ("b", "b1"),
@@ -658,9 +663,10 @@ fn the_python_guessed_a_standard_pad_wrongly_and_danstick_does_not() {
         ("start", "b9"),
         ("leftstick", "b10"),
     ];
-    assert_eq!(theirs[2], ("x", "b2"), "BTN_NORTH is at index 2 and is y");
-    assert_eq!(ours.get("y"), Some("b2"));
-    assert_eq!(ours.get("x"), Some("b3"));
+    // On the faces the Python was right: xpad sends BTN_X (0x133) for X.
+    assert_eq!(theirs[2], ("x", "b2"), "BTN_X is at index 2 and is x");
+    assert_eq!(ours.get("x"), Some("b2"));
+    assert_eq!(ours.get("y"), Some("b3"));
     assert_eq!(
         theirs[6],
         ("lefttrigger", "b6"),

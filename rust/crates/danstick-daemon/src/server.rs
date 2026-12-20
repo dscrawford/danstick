@@ -2964,6 +2964,7 @@ impl Server {
             &vpad.source.axis_spans(),
             &own.resolved(),
             &own.resolved_extra(),
+            vpad.source.faces(),
         ))
     }
 

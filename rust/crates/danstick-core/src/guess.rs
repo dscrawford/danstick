@@ -70,8 +70,9 @@ pub fn guessed_fields(
     keys: &[u16],
     axis_codes: &[u16],
     axes: Option<&BTreeMap<u16, AxisSpan>>,
+    faces: crate::standard::Faces,
 ) -> Fields {
-    if let Some(mut known) = crate::standard::standard_fields(keys, axis_codes, axes) {
+    if let Some(mut known) = crate::standard::standard_fields(keys, axis_codes, axes, faces) {
         known.extend(&stick_and_dpad_fields(axis_codes, keys, axes));
         return known;
     }
@@ -162,7 +163,7 @@ mod tests {
 
     #[test]
     fn a_pad_with_fewer_buttons_than_the_order_gets_only_what_it_has() {
-        let fields = guessed_fields(&arcade(3), &[], None);
+        let fields = guessed_fields(&arcade(3), &[], None, crate::standard::Faces::Positional);
         assert_eq!(fields.get("a"), Some("b0"));
         assert_eq!(fields.get("x"), Some("b2"));
         assert_eq!(fields.get("y"), None);
@@ -171,14 +172,19 @@ mod tests {
 
     #[test]
     fn a_pad_with_more_buttons_than_the_order_stops_at_the_order() {
-        let fields = guessed_fields(&arcade(0x10), &[], None);
+        let fields = guessed_fields(&arcade(0x10), &[], None, crate::standard::Faces::Positional);
         assert_eq!(fields.get("rightstick"), Some("b11"));
         assert_eq!(fields.len(), GUESS_BUTTON_ORDER.len());
     }
 
     #[test]
     fn the_guess_is_face_buttons_in_order_then_everything_measured() {
-        let fields = guessed_fields(&arcade(12), &[0x00, 0x01, ABS_HAT0X, ABS_HAT0Y], None);
+        let fields = guessed_fields(
+            &arcade(12),
+            &[0x00, 0x01, ABS_HAT0X, ABS_HAT0Y],
+            None,
+            crate::standard::Faces::Positional,
+        );
         let names: Vec<String> = pairs(&fields).into_iter().map(|(k, _)| k).collect();
         assert_eq!(&names[..GUESS_BUTTON_ORDER.len()], &GUESS_BUTTON_ORDER[..]);
         assert!(names.contains(&"dpup".to_owned()));
@@ -188,7 +194,12 @@ mod tests {
     #[test]
     fn a_pad_that_speaks_the_convention_is_read_rather_than_guessed() {
         let keys = vec![0x130, 0x131, 0x133, 0x134, 0x13A, 0x13B, 0x13C];
-        let fields = guessed_fields(&keys, &[0x00, 0x01, ABS_HAT0X, ABS_HAT0Y], None);
+        let fields = guessed_fields(
+            &keys,
+            &[0x00, 0x01, ABS_HAT0X, ABS_HAT0Y],
+            None,
+            crate::standard::Faces::Positional,
+        );
         assert_eq!(fields.get("y"), Some("b2"), "BTN_NORTH");
         assert_eq!(fields.get("x"), Some("b3"), "BTN_WEST");
         assert_eq!(fields.get("back"), Some("b4"), "BTN_SELECT");
@@ -199,6 +210,6 @@ mod tests {
 
     #[test]
     fn a_pad_with_nothing_at_all_guesses_nothing() {
-        assert!(guessed_fields(&[], &[], None).is_empty());
+        assert!(guessed_fields(&[], &[], None, crate::standard::Faces::Positional).is_empty());
     }
 }

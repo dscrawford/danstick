@@ -157,6 +157,8 @@ pub struct Tracker {
     pad: Pad,
     ranges: BTreeMap<u16, Range>,
     roles: BTreeMap<u16, Role>,
+    /// X on 0x133 (xpad), so the DSU square is fed from there.
+    xpad: bool,
 }
 
 impl Tracker {
@@ -166,7 +168,14 @@ impl Tracker {
             pad: Pad::default(),
             ranges,
             roles,
+            xpad: false,
         }
+    }
+
+    /// Read X and Y as the pad's driver family writes them (danstick#7).
+    pub fn with_faces(mut self, faces: crate::standard::Faces) -> Tracker {
+        self.xpad = faces == crate::standard::Faces::Xpad;
+        self
     }
 
     /// Release all buttons when clone pauses.
@@ -197,6 +206,11 @@ impl Tracker {
 
     fn apply_key(&mut self, code: u16, value: i32) {
         let down = value != 0;
+        let code = match (self.xpad, code) {
+            (true, 0x133) => 0x134,
+            (true, 0x134) => 0x133,
+            _ => code,
+        };
         if code == BTN_MODE {
             self.pad.home = u8::from(down);
             return;

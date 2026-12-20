@@ -7,6 +7,7 @@ use danstick_core::emit::{self, Identity};
 use danstick_core::fields::Fields;
 use danstick_core::profile::Profile;
 use danstick_core::sdl::AxisSpan;
+use danstick_core::standard::Faces;
 use danstick_core::{guess, sdl, Control};
 use danstick_input::clone::{self, IdentityMode};
 use danstick_input::pad::Pad;
@@ -205,7 +206,12 @@ pub fn fallback_line_for(player: u32, identity: Identity, facts: &PadFacts) -> O
     let (fields, source) = match found {
         Carried::Found(fields, from) => (fields, format!("carried over from {from}")),
         Carried::Pending | Carried::Absent => (
-            guess::guessed_fields(&facts.keys, &facts.axes, Some(&facts.spans)),
+            guess::guessed_fields(
+                &facts.keys,
+                &facts.axes,
+                Some(&facts.spans),
+                Faces::of_guid(facts.physical_guid.as_deref()),
+            ),
             if provisional {
                 "guessed from the controller's own capabilities while SDL is asked".to_owned()
             } else {
