@@ -1120,13 +1120,13 @@ fn a_gamecube_pad_has_a_c_stick_a_z_button_and_no_select() {
 }
 
 #[test]
-fn a_ps2_pad_is_the_plain_retropad_with_its_own_words() {
-    let generic = layout::get("generic").order();
-    let ps2 = layout::get("ps2").order();
+fn a_ps2_pad_is_the_plain_retropad_with_its_own_words_two_sticks_and_l3_r3() {
+    let mut expected = layout::get("generic").order();
+    expected.extend([Control::LeftStick, Control::RightStick]);
     assert_eq!(
-        ps2,
-        generic[..ps2.len()],
-        "the generic pad's buttons, before its sticks"
+        layout::get("ps2").order(),
+        expected,
+        "everything the generic pad asks for, then the stick presses"
     );
     let labels: Vec<&str> = layout::get("ps2")
         .controls
@@ -1139,10 +1139,12 @@ fn a_ps2_pad_is_the_plain_retropad_with_its_own_words() {
 
 #[test]
 fn a_switch_pro_pad_is_the_plain_retropad_with_its_own_words_and_two_sticks() {
+    let mut expected = layout::get("generic").order();
+    expected.extend([Control::LeftStick, Control::RightStick]);
     assert_eq!(
         layout::get("switch").order(),
-        layout::get("generic").order(),
-        "everything the generic pad asks for, sticks included, in the same order"
+        expected,
+        "everything the generic pad asks for, sticks included, then the stick presses"
     );
     let labels: Vec<&str> = layout::get("switch")
         .controls
@@ -1177,7 +1179,7 @@ fn a_genesis_pad_is_six_buttons_in_two_rows_with_mode_for_select() {
 }
 
 #[test]
-fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_four_more() {
+fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_the_rest() {
     let with_right: Vec<&str> = shipped_ids()
         .into_iter()
         .filter(|id| layout::get(id).order().contains(&Control::RightStickUp))
@@ -1188,6 +1190,7 @@ fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_four_more()
             "generic",
             "n64",
             "gamecube",
+            "ps2",
             "switch",
             "wiiu",
             "xboxseries",
@@ -1200,6 +1203,7 @@ fn the_right_stick_halves_are_a_c_cluster_on_two_pads_and_a_stick_on_four_more()
         ("generic", "Right stick up"),
         ("n64", "C-up"),
         ("gamecube", "C-stick up"),
+        ("ps2", "Right stick up"),
         ("switch", "Right stick up"),
         ("wiiu", "Right stick up"),
         ("xboxseries", "Right stick up"),
@@ -1227,6 +1231,7 @@ fn every_pad_with_an_analog_stick_asks_about_all_four_of_its_halves() {
             "generic",
             "n64",
             "gamecube",
+            "ps2",
             "switch",
             "wiiu",
             "xboxseries",
@@ -1256,6 +1261,24 @@ fn every_pad_with_an_analog_stick_asks_about_all_four_of_its_halves() {
             !layout::get(id).order().contains(&Control::LeftStickUp),
             "{id} has no analog stick"
         );
+    }
+}
+
+#[test]
+fn every_pad_with_two_clickable_sticks_asks_for_l3_and_r3() {
+    // The N64 and GameCube sticks do not click; every other two-stick pad's do.
+    for id in shipped_ids() {
+        let order = layout::get(id).order();
+        let two_sticks =
+            order.contains(&Control::LeftStickUp) && order.contains(&Control::RightStickUp);
+        let clicks = !matches!(id, "n64" | "gamecube");
+        for press in [Control::LeftStick, Control::RightStick] {
+            assert_eq!(
+                order.contains(&press),
+                two_sticks && clicks && id != "generic",
+                "{id}: {press}"
+            );
+        }
     }
 }
 
