@@ -53,7 +53,8 @@ for a machine nobody is using:
 
 - Integration tests that need `/dev/uinput` **skip silently** (they print
   "skipped" and return ok). A green run on a machine without uinput proves
-  less than it looks; check the eprintln output.
+  less than it looks; check the eprintln output. `DANSTICK_REQUIRE_UINPUT=1` turns
+  a skip into a failure; CI (`.github/workflows/ci.yml`) and the cluster run set it.
 - Journeys spawn a real daemon per test, in parallel. Scope every test by
   `XDG_RUNTIME_DIR` under a temp root and `DANSTICK_ONLY_DEVICE=<substring>`;
   a test that touches `$XDG_RUNTIME_DIR/danstick/` has killed a user's live
