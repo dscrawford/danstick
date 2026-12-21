@@ -55,6 +55,7 @@ fn as_fields(command: &Command) -> Value {
             json!({"cmd": "seating", "open": open, "players": players, "hold": hold})
         }
         Command::Unseat { player } => json!({"cmd": "unseat", "player": player}),
+        Command::SeatPad { node } => json!({"cmd": "seat_pad", "node": node}),
         Command::SeatKeyboard => json!({"cmd": "seat_keyboard"}),
         Command::Reserve { players } => json!({"cmd": "reserve", "players": players}),
         Command::Identity { mode } => json!({"cmd": "identity", "mode": mode}),

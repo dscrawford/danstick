@@ -241,6 +241,22 @@ pads still need a hold. With every seat taken, an arriving pad gets `full` once
 and is not offered a seat again until it goes or seating closes. `arrive`
 omitted leaves the list as it was, and `[]` clears it.
 
+An arriving pad that has pressed nothing since it took its seat is a client's
+pad nobody holds. When every seat is taken and a turned-away arriving pad is
+pressed, the silent pad with the lowest seat is unseated and the pressed one
+takes that seat. An arriving pad that finds every seat taken is logged as an
+error: the client sent more pads than there are seats.
+
+### Seating a pad by its node: `seat_pad`
+
+```json
+{"cmd": "seat_pad", "node": "event9"}
+```
+
+Seats the unseated pad seating watches at that node in the next free seat, as
+a finished hold would, for a menu opened on a pad that holds no seat. With no
+such pad: an `error`.
+
 ## `pads` follows the room
 
 `{"event": "pads", "count": N}` is sent when a session opens and again

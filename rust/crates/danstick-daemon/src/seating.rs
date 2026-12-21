@@ -28,6 +28,12 @@ pub struct Seating {
     arrive_by: Option<i32>,
     /// Arriving pads refused a seat (every seat taken), not offered one again until they go.
     turned_away: Vec<PathBuf>,
+    /// Seated pads that have pressed something since they took their seat.
+    heard: Vec<PathBuf>,
+    /// Turned-away arriving pads that pressed since the last tick.
+    knocking: Vec<PathBuf>,
+    /// Watched pads asked for by name (`seat_pad`), seated on the next tick.
+    summoned: Vec<PathBuf>,
 }
 
 /// What makes a watched pad the same pad across a rebuild.
@@ -54,6 +60,8 @@ pub struct Claimed {
     pub released: Vec<usize>,
     /// Each claiming pad Steam surely repeats, and the Steam pad repeating it.
     pub twins: Vec<(PathBuf, Pad)>,
+    /// Turned-away arriving pads somebody is pressing, for a silent one's seat.
+    pub knocking: Vec<Pad>,
 }
 
 impl Seating {
@@ -123,6 +131,40 @@ impl Seating {
         }
     }
 
+    /// A seated pad pressed something.
+    pub fn heard(&mut self, path: &std::path::Path) {
+        if !self.heard.iter().any(|heard| heard == path) {
+            self.heard.push(path.to_owned());
+        }
+    }
+
+    /// A pad took a seat: nothing it pressed before counts.
+    pub fn seated(&mut self, path: &std::path::Path) {
+        self.heard.retain(|heard| heard != path);
+    }
+
+    /// A seated arriving pad that has never pressed: a client's pad nobody holds.
+    pub fn silent(&self, pad: &Pad) -> bool {
+        self.arrives(pad) && !self.heard.contains(&pad.path)
+    }
+
+    /// Seat the watched pad at `node` on the next tick; false when no unseated pad is there.
+    pub fn summon(&mut self, node: &str) -> bool {
+        let Some(pad) = self.pads.iter().find(|pad| pad.event() == node) else {
+            return false;
+        };
+        self.turned_away.retain(|away| *away != pad.path);
+        if !self.summoned.contains(&pad.path) {
+            self.summoned.push(pad.path.clone());
+        }
+        true
+    }
+
+    /// A turned-away arriving pad, seated again on the next tick.
+    pub fn readmit(&mut self, path: &std::path::Path) {
+        self.turned_away.retain(|away| away != path);
+    }
+
     /// Watched pads that take a seat now, in the order their nodes were made.
     fn arrivals(&self, claimed: &[usize]) -> Vec<usize> {
         let mut found: Vec<usize> = (0..self.pads.len())
@@ -145,6 +187,8 @@ impl Seating {
         self.assigner.reset();
         self.echoes.clear();
         self.turned_away.clear();
+        self.knocking.clear();
+        self.summoned.clear();
     }
 
     pub fn pads(&self) -> &[Pad] {
@@ -241,6 +285,11 @@ impl Seating {
             return;
         }
         let steam = self.pads.get(index).is_some_and(pad::is_steam_virtual);
+        let knocks = self
+            .pads
+            .get(index)
+            .filter(|pad| self.arrives(pad) && self.turned_away.contains(&pad.path))
+            .map(|pad| pad.path.clone());
         let watched = self.watched.get(index).copied().unwrap_or(now);
         for event in &self.buffer {
             // When it happened, not when this got read: a claim can hold the loop a while.
@@ -248,6 +297,9 @@ impl Seating {
             let (kind, code, value) = (event.event_type().0, event.code(), event.value());
             if is_press(kind, code, value) {
                 self.echoes.press(Origin::Watched { pad: index, steam }, at);
+                if let Some(path) = knocks.as_ref().filter(|path| !self.knocking.contains(path)) {
+                    self.knocking.push(path.clone());
+                }
             }
             self.assigner.feed(index, kind, code, value, at);
         }
@@ -291,11 +343,22 @@ impl Seating {
         }
         let mut pads: Vec<usize> = claimed.into_iter().map(|claim| claim.pad).collect();
         pads.extend(self.arrivals(&pads));
+        for path in std::mem::take(&mut self.summoned) {
+            match self.pads.iter().position(|pad| pad.path == path) {
+                Some(index) if !pads.contains(&index) => pads.push(index),
+                _ => {}
+            }
+        }
+        let knocking = std::mem::take(&mut self.knocking)
+            .into_iter()
+            .filter_map(|path| self.pads.iter().find(|pad| pad.path == path).cloned())
+            .collect();
         Claimed {
             pads,
             progress,
             released,
             twins,
+            knocking,
         }
     }
 
@@ -521,6 +584,45 @@ mod tests {
             seating.arrivals(&[]).is_empty(),
             "arrive outlived its session"
         );
+    }
+
+    #[test]
+    fn a_seated_arrival_is_silent_until_it_presses_and_again_once_reseated() {
+        let mut seating = arriving(Vec::new());
+        let sunshine = named("event9", "Sunshine X-Box Series pad");
+        assert!(seating.silent(&sunshine));
+        seating.heard(&sunshine.path);
+        assert!(!seating.silent(&sunshine));
+        seating.seated(&sunshine.path);
+        assert!(
+            seating.silent(&sunshine),
+            "a press from before its seat counted"
+        );
+        let real = named("event3", "Xbox Wireless Controller");
+        assert!(
+            !seating.silent(&real),
+            "a held pad was offered as a phantom"
+        );
+    }
+
+    #[test]
+    fn a_summoned_pad_is_seated_and_only_a_watched_one_can_be() {
+        let mut seating = arriving(vec![named("event5", "Xbox Wireless Controller")]);
+        assert!(!seating.summon("event7"), "no pad at event7");
+        assert!(seating.summon("event5"));
+        assert_eq!(seating.tick(0.0).pads, vec![0]);
+        assert!(
+            seating.tick(0.1).pads.is_empty(),
+            "seated once, not every tick"
+        );
+    }
+
+    #[test]
+    fn a_readmitted_arrival_is_seated_on_the_next_tick() {
+        let mut seating = arriving(vec![named("event9", "Sunshine X-Box Series pad")]);
+        seating.turn_away(&named("event9", "Sunshine X-Box Series pad"));
+        seating.readmit(&named("event9", "Sunshine X-Box Series pad").path);
+        assert_eq!(seating.arrivals(&[]), vec![0]);
     }
 
     #[test]

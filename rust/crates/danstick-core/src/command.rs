@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// Every command the socket accepts.
-pub const COMMANDS: [&str; 29] = [
+pub const COMMANDS: [&str; 30] = [
     "begin",
     "reset",
     "accept",
@@ -22,6 +22,7 @@ pub const COMMANDS: [&str; 29] = [
     "tune",
     "unseat",
     "seat_keyboard",
+    "seat_pad",
     "bind",
     "reserve",
     "identity",
@@ -96,6 +97,10 @@ pub enum Command {
     /// Drop a seat (player 0: every seat), stop its clone, ungrab its pad.
     Unseat {
         player: i64,
+    },
+    /// Seat the pad at this node (`event9`) as the next player, as a finished hold would.
+    SeatPad {
+        node: String,
     },
     /// Seat the keyboard as the next player: no device, no clone.
     SeatKeyboard,
@@ -300,6 +305,7 @@ impl Command {
             "unseat" => Command::Unseat {
                 player: number("player", 0)?,
             },
+            "seat_pad" => Command::SeatPad { node: text("node") },
             "seat_keyboard" => Command::SeatKeyboard,
             "reserve" => Command::Reserve {
                 players: number("players", 0)?,

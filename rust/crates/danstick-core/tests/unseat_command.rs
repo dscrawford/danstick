@@ -352,3 +352,13 @@ fn hold_opens_unless_told_to_close() {
         );
     }
 }
+
+#[test]
+fn seat_pad_names_the_pad_by_its_node() {
+    assert_eq!(
+        Command::parse(&serde_json::json!({"cmd": "seat_pad", "node": "event9"})),
+        Ok(Command::SeatPad {
+            node: "event9".into()
+        })
+    );
+}
