@@ -40,4 +40,4 @@ jobs:
             export PKG_CONFIG_PATH="$(nix build --no-link --print-out-paths nixpkgs#udev.dev)/lib/pkgconfig"
             export LIBRARY_PATH="$(nix build --no-link --print-out-paths nixpkgs#sdl3.lib)/lib"
             export LD_LIBRARY_PATH="$LIBRARY_PATH"
-            cargo test -- --test-threads=4'
+            cargo test --no-fail-fast -- --test-threads=4'
