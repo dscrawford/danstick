@@ -62,8 +62,9 @@ pub const CONTROLS: [(&str, Source); 24] = [
     ("Start", Source::Button(0x13B)),  // BTN_START
     ("A..South", Source::Button(0x130)),
     ("B..East", Source::Button(0x131)),
-    ("X..West", Source::Button(0x134)),
-    ("Y..North", Source::Button(0x133)),
+    // The clone is a 360 pad: xpad writes BTN_X (0x133) for X and BTN_Y (0x134) for Y.
+    ("X..West", Source::Button(0x133)),
+    ("Y..North", Source::Button(0x134)),
     ("L-Bumper", Source::Button(0x136)),               // BTN_TL
     ("R-Bumper", Source::Button(0x137)),               // BTN_TR
     ("L-Trigger", Source::Axis(0x02, Some(Half::Hi))), // ABS_Z
