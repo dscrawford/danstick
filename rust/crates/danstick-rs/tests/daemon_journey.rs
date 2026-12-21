@@ -1792,7 +1792,7 @@ fn a_silent_arrival_gives_its_seat_to_a_pressed_one() {
     let root = std::env::temp_dir().join(format!("danstick-silent-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("mkdir");
-    let mut daemon = Daemon::start(&root, SILENT_ARRIVAL);
+    let mut daemon = Daemon::start_logging(&root, SILENT_ARRIVAL);
     daemon.wait_for("state", |_| true, 5.0).expect("a greeting");
     daemon.send(serde_json::json!({
         "cmd": "seating", "open": true, "players": 1, "arrive": ["DANSTICK RSTESTSILENT"]

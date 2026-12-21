@@ -910,9 +910,7 @@ impl Server {
             Command::Unseat { player } => self.unseat(as_player(player)),
             Command::SeatPad { node } => {
                 if !self.seating.summon(&node) {
-                    self.broadcast(&events::error(format!(
-                        "no unseated pad at {node} to seat"
-                    )));
+                    self.broadcast(&events::error(format!("no unseated pad at {node} to seat")));
                 }
             }
             Command::SeatKeyboard => self.seat_keyboard(),
