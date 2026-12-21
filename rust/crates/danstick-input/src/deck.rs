@@ -219,6 +219,12 @@ pub struct Source {
     axes: BTreeMap<u16, i32>,
 }
 
+impl Drop for Source {
+    fn drop(&mut self) {
+        log::info!("deck: closed {}", self.path.display());
+    }
+}
+
 impl Source {
     pub fn open(path: &Path) -> io::Result<Self> {
         use rustix::fs::{FileType, Mode, OFlags};
@@ -233,6 +239,8 @@ impl Source {
         if FileType::from_raw_mode(stat.st_mode) != FileType::CharacterDevice {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
+        // Each open and close, so an incident can be laid beside hid-steam's connected lines.
+        log::info!("deck: opened {}", path.display());
         Ok(Self {
             fd,
             path: path.to_path_buf(),
