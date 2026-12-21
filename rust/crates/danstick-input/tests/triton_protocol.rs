@@ -62,33 +62,14 @@ fn the_lizard_mode_packet_is_the_six_bytes_sdl_sends() {
 
 #[test]
 fn the_packet_matches_the_python_byte_for_byte() {
-    // Both are ports of the same six bytes.
-    let python = std::process::Command::new("python3")
-        .args([
-            "-c",
-            "import sys; sys.path.insert(0,'src'); from danstick import triton; \
-             sys.stdout.write(triton.lizard_off_packet().hex())",
-        ])
-        .current_dir(env!("CARGO_MANIFEST_DIR").to_owned() + "/../../..")
-        .output();
-    let Ok(output) = python else {
-        eprintln!("skipping: no python3");
-        return;
-    };
-    if !output.status.success() {
-        eprintln!("skipping: python could not import danstick.triton");
-        return;
-    }
-    let theirs = String::from_utf8_lossy(&output.stdout);
+    // What the deleted Python port (src/padmap/triton.py, before 983bfc3) sent:
+    // asked of python3 here, it skipped on every run since the Python went.
+    let python = format!("01870309{}", "00".repeat(60));
     let ours = triton::lizard_off_packet()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    assert_eq!(
-        ours,
-        theirs.trim(),
-        "the two ports disagree about the packet"
-    );
+    assert_eq!(ours, python, "the two ports disagree about the packet");
 }
 
 #[test]
@@ -139,6 +120,8 @@ fn opposite_dpad_directions_cancel() {
 
 #[test]
 fn the_decode_agrees_with_the_python_port() {
+    // The deleted Python port's decode_state on these reports (src/padmap/triton.py,
+    // before 983bfc3) gave back every field as written: frozen here, like the corpus.
     let cases: [(u32, i16, i16, i16, i16, i16, i16); 6] = [
         (0, 0, 0, 0, 0, 0, 0),
         (0x0000_0001, 0, 0, 0, 0, 0, 0),
@@ -148,43 +131,20 @@ fn the_decode_agrees_with_the_python_port() {
         (0xFFFF_FFFF, 32767, 32767, -32768, -32768, 32767, 32767),
     ];
     for (buttons, tl, tr, lx, ly, rx, ry) in cases {
-        let payload = state(buttons, tl, tr, lx, ly, rx, ry);
-        let script = format!(
-            "import sys; sys.path.insert(0,'src'); from danstick import triton; \
-             got = triton.decode_state(bytes.fromhex('{}')); \
-             sys.stdout.write(repr([got['buttons'], got['trigger_left'], \
-             got['trigger_right'], got['left_x'], got['left_y'], \
-             got['right_x'], got['right_y']]))",
-            payload
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
+        let ours = triton::decode_state(&state(buttons, tl, tr, lx, ly, rx, ry)).expect("decodes");
+        assert_eq!(
+            (
+                ours.buttons,
+                ours.trigger_left,
+                ours.trigger_right,
+                ours.left_x,
+                ours.left_y,
+                ours.right_x,
+                ours.right_y
+            ),
+            (buttons, tl, tr, lx, ly, rx, ry),
+            "buttons={buttons:#010x}"
         );
-        let Ok(output) = std::process::Command::new("python3")
-            .args(["-c", &script])
-            .current_dir(env!("CARGO_MANIFEST_DIR").to_owned() + "/../../..")
-            .output()
-        else {
-            eprintln!("skipping: no python3");
-            return;
-        };
-        if !output.status.success() {
-            eprintln!("skipping: python could not decode");
-            return;
-        }
-        let ours = triton::decode_state(&payload).expect("decodes");
-        let theirs = String::from_utf8_lossy(&output.stdout);
-        let mine = format!(
-            "[{}, {}, {}, {}, {}, {}, {}]",
-            ours.buttons,
-            ours.trigger_left,
-            ours.trigger_right,
-            ours.left_x,
-            ours.left_y,
-            ours.right_x,
-            ours.right_y
-        );
-        assert_eq!(mine, theirs.trim(), "buttons={buttons:#010x}");
     }
 }
 
