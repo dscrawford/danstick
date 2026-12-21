@@ -41,6 +41,13 @@ const SLEEPER: PadId = PadId {
     pid: 0x0005,
     only: "RSTESTSLEEPER",
 };
+/// Its own name: two journeys sharing one saw each other's pad when they overlapped.
+const NOSEAT: PadId = PadId {
+    name: "DANSTICK RSTESTNOSEAT",
+    pid: 0x10f4,
+    only: "RSTESTNOSEAT",
+};
+
 const JOINER: PadId = PadId {
     name: "DANSTICK RSTESTSOLOSEAT",
     pid: 0x0006,
@@ -1972,11 +1979,11 @@ fn a_pad_cannot_take_a_seat_that_does_not_exist() {
         eprintln!("skipped: /dev/uinput is not writable");
         return;
     }
-    let _guard = LiveGuard::new(JOINER);
+    let _guard = LiveGuard::new(NOSEAT);
     let root = std::env::temp_dir().join(format!("danstick-seating-full-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("run/danstick")).expect("mkdir");
-    let mut pad = TestPad::new(JOINER);
+    let mut pad = TestPad::new(NOSEAT);
 
     let assignments = serde_json::json!([
         {"player": 1, "path": "/dev/input/event9998", "name": "Someone Else",
@@ -1988,7 +1995,7 @@ fn a_pad_cannot_take_a_seat_that_does_not_exist() {
     )
     .expect("seed");
 
-    let mut daemon = Daemon::start(&root, JOINER);
+    let mut daemon = Daemon::start(&root, NOSEAT);
     daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 1}));
     daemon.events.clear();
     pad.hold(FIRST_KEY, 0.8);
@@ -3004,6 +3011,20 @@ fn a_back_button_added_to_a_presses_a_until_it_is_forgotten() {
         profile["buttons"]["b"].is_object(),
         "the pad's own controls stay beside R4, not R4 alone: {profile}"
     );
+    // A second input is the game's: the picker's clone stays the pad's own (UI controls are fixed).
+    daemon.pump(0.5);
+    while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
+    pad.emit(EventType::KEY.0, R4, 1);
+    assert!(
+        !clone_reports(&mut clone, FIRST_KEY, 1, 0.5),
+        "R4 pressed A in the picker: a walk reached the UI"
+    );
+    pad.emit(EventType::KEY.0, R4, 0);
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "scope", "console": "snes"}));
+    daemon
+        .wait_for("state", |e| e["scope"]["console"] == "snes", 5.0)
+        .expect("the scope never took");
     daemon.pump(0.5);
 
     while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
