@@ -100,6 +100,10 @@ to the Deck, stop Steam, run it, start Steam:
 
 ## Reading the controls while Steam holds them
 
+**Off unless `DANSTICK_DECK_HIDRAW=1`.** A Deck read this way beside Steam was
+seen with its buttons back in lizard mode (keys, not a pad) in GOTG sessions, so
+the source waits for that cause to be understood.
+
 With Steam up, danstick reads the Deck's vendor hidraw node itself
 (`danstick_input::deck`), beside Steam, and seats it as `Steam Deck`. Steam's
 mirror has no back buttons, and the reports do. They are decoded as hid-steam's
