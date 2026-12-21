@@ -490,19 +490,36 @@ fn a_stored_profile_reads_back_and_writes_out_the_way_the_python_did() {
         let input = &case["in"];
         let (profile, _rejected) = profile::Profile::from_value(input);
         let expected = &case["out"];
-        assert_eq!(
-            profile.has_bindings(),
-            expected["has_bindings"],
-            "for {input}"
-        );
         assert_eq!(profile.layout(), str_at(expected, "layout"), "for {input}");
-        for (key, wanted) in expected["resolved"].as_object().expect("resolved") {
-            let (console, game) = key.split_once('|').expect("console|game");
+        // Unlike the Python, a walk too thin to drive a menu reads as no walk at all.
+        if !profile.thin_scopes().is_empty() {
             assert_eq!(
-                profile.resolve(console, game).0,
-                wanted.as_str().expect("a scope"),
-                "resolve({console:?}, {game:?}) for {input}"
+                profile.has_bindings(),
+                profile.mappings.values().any(|m| m.steers_a_menu()),
+                "for {input}"
             );
+            for key in expected["resolved"].as_object().expect("resolved").keys() {
+                let (console, game) = key.split_once('|').expect("console|game");
+                let (_, mapping) = profile.resolve(console, game);
+                assert!(
+                    mapping.buttons.is_empty() || mapping.steers_a_menu(),
+                    "resolve({console:?}, {game:?}) landed on a thin walk, for {input}"
+                );
+            }
+        } else {
+            assert_eq!(
+                profile.has_bindings(),
+                expected["has_bindings"],
+                "for {input}"
+            );
+            for (key, wanted) in expected["resolved"].as_object().expect("resolved") {
+                let (console, game) = key.split_once('|').expect("console|game");
+                assert_eq!(
+                    profile.resolve(console, game).0,
+                    wanted.as_str().expect("a scope"),
+                    "resolve({console:?}, {game:?}) for {input}"
+                );
+            }
         }
         assert_eq!(
             profile.to_value(),

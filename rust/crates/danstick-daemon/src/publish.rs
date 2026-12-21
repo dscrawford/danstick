@@ -153,10 +153,17 @@ pub fn mapping_scopes(pad: &Pad) -> Vec<String> {
             profile
                 .mappings
                 .iter()
-                .filter(|(_, mapping)| !mapping.buttons.is_empty())
+                .filter(|(_, mapping)| mapping.steers_a_menu())
                 .map(|(scope, _)| scope.clone())
                 .collect()
         })
+        .unwrap_or_default()
+}
+
+/// Scopes whose stored walk is too thin to drive a menu, so nothing reads it.
+pub fn thin_scopes(pad: &Pad) -> Vec<String> {
+    profiles::load(pad, None)
+        .map(|profile| profile.thin_scopes())
         .unwrap_or_default()
 }
 
@@ -598,7 +605,14 @@ pub fn icon_for(pad: &Pad, overrides: &BTreeMap<String, String>) -> &'static str
 }
 
 /// One more input for a control, beside the one it has; the first input it gets is its binding.
-pub fn add_binding(pad: &Pad, layout_id: &str, control: Control, binding: Binding, scope: &str) {
+pub fn add_binding(
+    pad: &Pad,
+    layout_id: &str,
+    own: &BTreeMap<Control, Binding>,
+    control: Control,
+    binding: Binding,
+    scope: &str,
+) {
     let mut profile = profile_for(pad);
     let scope_key = if scope.is_empty() {
         danstick_core::scope::UNIVERSAL.to_owned()
@@ -613,7 +627,7 @@ pub fn add_binding(pad: &Pad, layout_id: &str, control: Control, binding: Bindin
     if mapping.layout.is_empty() {
         mapping.layout = layout_id.to_owned();
     }
-    mapping.add(&control.to_string(), binding);
+    mapping.add_beside(own, &control.to_string(), binding);
     profile.record(&scope_key, mapping);
     if let Err(error) = profiles::save(&profile, None) {
         warn!("could not save the profile for {}: {error}", pad.name);

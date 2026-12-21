@@ -80,6 +80,7 @@ fn a_player_with_no_mappings_says_so_rather_than_omitting_them() {
         icon: "xbox".to_owned(),
         configured: false,
         mappings: Vec::new(),
+        thin: Vec::new(),
         published: true,
         keyboard: false,
         mouse: false,

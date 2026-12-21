@@ -310,9 +310,27 @@ impl MappingRun {
     }
 
     pub fn finished(&self) -> bool {
-        self.ended
-            || self.index >= self.layout.controls.len()
-            || self.last.is_some_and(|last| self.index > last)
+        self.ended || self.asked_everything()
+    }
+
+    fn asked_everything(&self) -> bool {
+        self.index >= self.layout.controls.len() || self.last.is_some_and(|last| self.index > last)
+    }
+
+    /// Whether what is bound may be saved: every control was asked for, or a menu can be driven.
+    ///
+    /// A walk ended by the finish hold a few presses in otherwise becomes the pad's profile.
+    pub fn worth_keeping(&self) -> bool {
+        self.asked_everything()
+            || crate::profile::Mapping {
+                buttons: self
+                    .bindings
+                    .iter()
+                    .map(|(control, binding)| (control.to_string(), *binding))
+                    .collect(),
+                ..Default::default()
+            }
+            .steers_a_menu()
     }
 
     /// How far the longest live hold is towards finishing, or None with nothing held.
@@ -975,6 +993,52 @@ mod tests {
             BTreeSet::new(),
         )
         .only(control)
+    }
+
+    fn press(run: &mut MappingRun, code: u16, at: f64) {
+        run.feed(Event::key(code, 1), at);
+        run.feed(Event::key(code, 0), at + 0.05);
+    }
+
+    #[test]
+    fn a_walk_ended_by_the_hold_three_presses_in_is_not_worth_keeping() {
+        let mut run = run();
+        for (step, code) in [0x130, 0x131, 0x133].into_iter().enumerate() {
+            press(&mut run, code, step as f64);
+        }
+        assert_eq!(run.bindings().len(), 3);
+        run.feed(Event::key(0x134, 1), 10.0);
+        assert_eq!(
+            run.tick(10.0 + FINISH_HOLD_SECONDS + 0.1),
+            Outcome::Finished
+        );
+        assert!(run.finished());
+        assert!(!run.worth_keeping());
+    }
+
+    #[test]
+    fn a_walk_ended_by_the_hold_once_a_menu_can_be_driven_is_kept() {
+        let mut run = run();
+        // snes asks a, b, x, y, then the d-pad.
+        for (step, code) in (0x130..0x138).enumerate() {
+            press(&mut run, code, step as f64);
+        }
+        assert!(run.bindings().contains_key(&Control::DpadRight));
+        run.feed(Event::key(0x138, 1), 20.0);
+        assert_eq!(
+            run.tick(20.0 + FINISH_HOLD_SECONDS + 0.1),
+            Outcome::Finished
+        );
+        assert!(run.worth_keeping());
+    }
+
+    #[test]
+    fn a_walk_that_asked_for_everything_is_kept_however_much_was_skipped() {
+        let mut run = run();
+        press(&mut run, 0x130, 0.0);
+        while run.skip(1.0).is_some() {}
+        assert!(run.finished());
+        assert!(run.worth_keeping());
     }
 
     #[test]

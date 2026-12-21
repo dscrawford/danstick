@@ -20,6 +20,9 @@ pub struct PlayerState {
     pub configured: bool,
     /// Scopes with captures for this controller.
     pub mappings: Vec<String>,
+    /// Scopes holding a walk too thin to drive a menu, passed over until walked again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thin: Vec<String>,
     /// Whether this seat has a clone on the air.
     #[serde(default)]
     pub published: bool,

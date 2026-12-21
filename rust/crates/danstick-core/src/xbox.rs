@@ -222,6 +222,70 @@ fn position(span: AxisSpan, value: i32) -> f64 {
     }
 }
 
+/// A key's control by the kernel's convention, the 360's code for code; X and Y by the pad's family.
+fn by_convention(code: u16, faces: Faces) -> Option<Control> {
+    match (code, faces.control_for(code)) {
+        (_, Some("x")) => Some(Control::X),
+        (_, Some(_)) => Some(Control::Y),
+        (0x130, _) => Some(Control::A),
+        (0x131, _) => Some(Control::B),
+        (0x136, _) => Some(Control::LeftShoulder),
+        (0x137, _) => Some(Control::RightShoulder),
+        (0x138, _) => Some(Control::LeftTrigger),
+        (0x139, _) => Some(Control::RightTrigger),
+        (0x13A, _) => Some(Control::Back),
+        (0x13B, _) => Some(Control::Start),
+        (0x13C, _) => Some(Control::Guide),
+        (0x13D, _) => Some(Control::LeftStick),
+        (0x13E, _) => Some(Control::RightStick),
+        // BTN_DPAD_*: a Deck's d-pad, which hid-steam and the hidraw source report as keys.
+        (0x220, _) => Some(Control::DpadUp),
+        (0x221, _) => Some(Control::DpadDown),
+        (0x222, _) => Some(Control::DpadLeft),
+        (0x223, _) => Some(Control::DpadRight),
+        _ => None,
+    }
+}
+
+/// The pad's own controls written out as a capture, so one more input can join them.
+pub fn own_bindings(
+    keys: &[u16],
+    spans: &BTreeMap<u16, AxisSpan>,
+    faces: Faces,
+) -> BTreeMap<Control, Binding> {
+    let mut out = BTreeMap::new();
+    for (index, &code) in sdl_ordered(keys).iter().enumerate() {
+        if let Some(control) = by_convention(code, faces) {
+            out.entry(control).or_insert(Binding::button(index as i32));
+        }
+    }
+    let axis_codes = spans.keys().copied().filter(|c| !HAT_CODES.contains(c));
+    for (index, code) in axis_codes.enumerate() {
+        let centred = spans[&code].rests_centred();
+        let halves: &[(Control, i32)] = match code {
+            ABS_X => &[(Control::LeftStickLeft, -1), (Control::LeftStickRight, 1)],
+            ABS_Y => &[(Control::LeftStickUp, -1), (Control::LeftStickDown, 1)],
+            ABS_RX => &[(Control::RightStickLeft, -1), (Control::RightStickRight, 1)],
+            ABS_RY => &[(Control::RightStickUp, -1), (Control::RightStickDown, 1)],
+            ABS_Z if !centred => &[(Control::LeftTrigger, 1)],
+            ABS_RZ if !centred => &[(Control::RightTrigger, 1)],
+            _ => &[],
+        };
+        for &(control, sign) in halves {
+            out.insert(control, Binding::axis(index as i32, sign));
+        }
+    }
+    if spans.contains_key(&ABS_HAT0Y) {
+        out.entry(Control::DpadUp).or_insert(Binding::hat(0, 1));
+        out.entry(Control::DpadDown).or_insert(Binding::hat(0, 4));
+    }
+    if spans.contains_key(&ABS_HAT0X) {
+        out.entry(Control::DpadRight).or_insert(Binding::hat(0, 2));
+        out.entry(Control::DpadLeft).or_insert(Binding::hat(0, 8));
+    }
+    out
+}
+
 /// Source key codes in SDL's button order, the order a button binding's index counts in.
 fn sdl_ordered(keys: &[u16]) -> Vec<u16> {
     let mut sorted: Vec<u16> = keys.to_vec();
@@ -285,23 +349,7 @@ impl Translator {
         if bindings.is_empty() {
             // The kernel's convention is the 360's, code for code; X and Y by the pad's family.
             for &code in keys {
-                let control = match (code, faces.control_for(code)) {
-                    (_, Some("x")) => Some(Control::X),
-                    (_, Some(_)) => Some(Control::Y),
-                    (0x130, _) => Some(Control::A),
-                    (0x131, _) => Some(Control::B),
-                    (0x136, _) => Some(Control::LeftShoulder),
-                    (0x137, _) => Some(Control::RightShoulder),
-                    (0x138, _) => Some(Control::LeftTrigger),
-                    (0x139, _) => Some(Control::RightTrigger),
-                    (0x13A, _) => Some(Control::Back),
-                    (0x13B, _) => Some(Control::Start),
-                    (0x13C, _) => Some(Control::Guide),
-                    (0x13D, _) => Some(Control::LeftStick),
-                    (0x13E, _) => Some(Control::RightStick),
-                    _ => None,
-                };
-                if let Some(control) = control {
+                if let Some(control) = by_convention(code, faces) {
                     out.keys.entry(code).or_default().push(control);
                 }
             }
@@ -656,6 +704,75 @@ mod tests {
             &BTreeMap::new(),
             Faces::Positional,
         )
+    }
+
+    /// A Deck as hid-steam declares it: face buttons, bumpers, d-pad keys, grips, two sticks.
+    fn deck() -> (Vec<u16>, BTreeMap<u16, AxisSpan>) {
+        let mut keys: Vec<u16> = (0x130..0x13f).collect();
+        keys.extend(0x220..0x228);
+        let centred = AxisSpan::new(-32767, 32767, 0);
+        let spans = [ABS_X, ABS_Y, ABS_RX, ABS_RY]
+            .into_iter()
+            .map(|code| (code, centred))
+            .collect();
+        (keys, spans)
+    }
+
+    fn heard_names(t: &mut Translator, code: u16) -> Vec<&'static str> {
+        t.translate(EV_KEY, code, 1)
+            .into_iter()
+            .flat_map(heard)
+            .filter_map(|h| match h {
+                Heard::Control { name, down: true } => Some(name),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_decks_d_pad_keys_steer_with_no_walk() {
+        let (keys, spans) = deck();
+        let none = BTreeMap::new();
+        let mut t = Translator::new(&keys, &spans, &none, &BTreeMap::new(), Faces::Positional);
+        for (code, name) in [
+            (0x220, "dpup"),
+            (0x221, "dpdown"),
+            (0x222, "dpleft"),
+            (0x223, "dpright"),
+        ] {
+            assert_eq!(heard_names(&mut t, code), [name], "{code:#x}");
+            t.translate(EV_KEY, code, 0);
+        }
+    }
+
+    #[test]
+    fn the_pads_own_controls_written_out_drive_the_clone_as_no_walk_does() {
+        let (keys, spans) = deck();
+        let none = BTreeMap::new();
+        let own = own_bindings(&keys, &spans, Faces::Positional);
+        let mut bare = Translator::new(&keys, &spans, &none, &BTreeMap::new(), Faces::Positional);
+        let mut written = Translator::new(&keys, &spans, &own, &BTreeMap::new(), Faces::Positional);
+        for code in [
+            0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13A, 0x13B, 0x220, 0x221, 0x222, 0x223,
+        ] {
+            assert_eq!(
+                heard_names(&mut written, code),
+                heard_names(&mut bare, code),
+                "{code:#x}"
+            );
+            written.translate(EV_KEY, code, 0);
+            bare.translate(EV_KEY, code, 0);
+        }
+        let pushed = |t: &mut Translator| {
+            t.translate(EV_ABS, ABS_X, -32767)
+                .into_iter()
+                .flat_map(heard)
+                .any(|h| matches!(h, Heard::Stick { side: "left", vertical: false, position } if position < -0.9))
+        };
+        assert!(
+            pushed(&mut written) && pushed(&mut bare),
+            "the left stick moves either way"
+        );
     }
 
     #[test]

@@ -1816,16 +1816,28 @@ impl Server {
                 self.broadcast(&events::finish(modal.run.player, 0.0));
             }
         }
+        let asked = store;
+        let store = asked
+            && modal
+                .as_ref()
+                .is_some_and(|modal| modal.run.add || modal.run.worth_keeping());
         if let Some(modal) = &modal {
             if store && modal.run.add {
                 // One press, one more input for one control; nothing else moves.
                 if let (Some(control), Some(pad)) =
                     (modal.run.single(), self.pad_for_player(modal.run.player))
                 {
-                    if let Some(binding) = modal.run.bindings().get(&control) {
+                    let own = self.own_bindings(modal.run.player);
+                    if own.is_empty() {
+                        warn!(
+                            "player {}: no published pad to start the walk from; the input is not added",
+                            modal.run.player
+                        );
+                    } else if let Some(binding) = modal.run.bindings().get(&control) {
                         publish::add_binding(
                             &pad,
                             &modal.run.layout.id,
+                            &own,
                             control,
                             *binding,
                             &modal.run.scope,
@@ -1837,6 +1849,17 @@ impl Server {
                         );
                     }
                 }
+            } else if asked && !store {
+                warn!(
+                    "player {}: the walk ended with {} control(s), too few to drive a menu; \
+                     nothing saved, the previous mapping stays",
+                    modal.run.player,
+                    modal.run.bindings().len()
+                );
+                self.broadcast(&events::error(format!(
+                    "walk ended after {} control(s); not saved: it needs A, B and four directions",
+                    modal.run.bindings().len()
+                )));
             } else if store && !modal.run.bindings().is_empty() {
                 if let Some(pad) = self.pad_for_player(modal.run.player) {
                     let missing = publish::store_mapping(
@@ -2856,10 +2879,74 @@ impl Server {
         }
     }
 
+    /// What drives a pad in the picker and the overlay's menu: its own controls, which no walk moves.
+    ///
+    /// Only a pad without the kernel's gamepad buttons (an N64 adapter) has nothing of its
+    /// own to steer with; its generic walk stands in, and only one whole enough for a menu.
+    fn ui_mapping(&self, pad: &Pad, keys: Option<&[u16]>) -> danstick_core::profile::Mapping {
+        let standard = match keys {
+            Some(keys) => danstick_core::standard::is_standard(keys),
+            None => self.has_standard_buttons(pad),
+        };
+        if standard {
+            return danstick_core::profile::Mapping::default();
+        }
+        profiles::load(pad, None)
+            .and_then(|profile| profile.usable(scope::UNIVERSAL).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Whether a pad has BTN_SOUTH and BTN_EAST, from its published source or its node.
+    fn has_standard_buttons(&self, pad: &Pad) -> bool {
+        if let Some(vpad) = self.republisher.as_ref().and_then(|republisher| {
+            republisher
+                .pads
+                .iter()
+                .find(|vpad| vpad.pad.path == pad.path && !vpad.gone)
+        }) {
+            return danstick_core::standard::is_standard(&vpad.source.capabilities().0);
+        }
+        // The hidraw sources declare a Deck's node, which has them.
+        if pad.path.to_string_lossy().starts_with("/dev/hidraw") {
+            return true;
+        }
+        evdev::Device::open(&pad.path)
+            .ok()
+            .and_then(|device| {
+                device
+                    .supported_keys()
+                    .map(|keys| keys.iter().map(|key| key.code()).collect::<Vec<u16>>())
+            })
+            .is_some_and(|keys| danstick_core::standard::is_standard(&keys))
+    }
+
+    /// The pad's own controls as a capture, for one more input to join; empty if unpublished.
+    fn own_bindings(
+        &self,
+        player: u32,
+    ) -> BTreeMap<danstick_core::Control, danstick_core::binding::Binding> {
+        let Some(vpad) = self.republisher.as_ref().and_then(|republisher| {
+            republisher
+                .pads
+                .iter()
+                .find(|vpad| vpad.player == player && !vpad.gone)
+        }) else {
+            return BTreeMap::new();
+        };
+        danstick_core::xbox::own_bindings(
+            &vpad.source.capabilities().0,
+            &vpad.source.axis_spans(),
+            vpad.source.faces(),
+        )
+    }
+
     /// The capture a pad's clone is driven by, most specific scope first.
     fn mapping_in_play(&self, pad: &Pad) -> danstick_core::profile::Mapping {
         if self.seating.arrives(pad) {
             return danstick_core::profile::Mapping::default();
+        }
+        if self.playing.console.is_empty() && self.playing.game.is_empty() {
+            return self.ui_mapping(pad, None);
         }
         let (scope, mapping) = publish::resolved(pad, &self.playing.console, &self.playing.game);
         if !mapping.buttons.is_empty() {
@@ -2992,18 +3079,12 @@ impl Server {
             .pads
             .iter()
             .find(|vpad| vpad.player == player && !vpad.gone)?;
-        // The level's walk where the pad has one, else the pad's own controls.
-        let own = profiles::load(&vpad.pad, None)
-            .and_then(|profile| {
-                profile
-                    .mappings
-                    .get(level)
-                    .filter(|walk| !walk.buttons.is_empty())
-                    .or_else(|| profile.mappings.get(scope::UNIVERSAL))
-                    .cloned()
-            })
-            .unwrap_or_default();
         let (keys, _) = vpad.source.capabilities();
+        // A game's level where one is asked for; the menu and the chords never read a walk.
+        let own = profiles::load(&vpad.pad, None)
+            .filter(|_| !level.is_empty())
+            .and_then(|profile| profile.usable(level).cloned())
+            .unwrap_or_else(|| self.ui_mapping(&vpad.pad, Some(&keys)));
         Some(danstick_core::xbox::Translator::new(
             &keys,
             &vpad.source.axis_spans(),
@@ -4298,6 +4379,7 @@ impl Server {
                 icon: publish::icon_for(&pad, &self.icon_overrides).to_owned(),
                 configured: publish::has_mapping(&pad),
                 mappings: publish::mapping_scopes(&pad),
+                thin: publish::thin_scopes(&pad),
                 published: live.contains(&player),
                 keyboard: false,
                 mouse: false,
