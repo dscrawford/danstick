@@ -2961,14 +2961,17 @@ fn a_back_button_added_to_a_presses_a_until_it_is_forgotten() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("mkdir");
     let mut pad = TestPad::with_grips(GRIPPER);
-    let mut daemon = Daemon::start(&root, GRIPPER);
-    daemon.seat_by_hold(&mut pad);
-    let clone_path = danstick_input::pad::clone_nodes()
-        .get("danstick Player 1")
-        .cloned()
-        .expect("player 1's clone");
-    let mut clone = evdev::Device::open(&clone_path).expect("player 1's clone");
+    // Fixed slots: this daemon's own clone node, not another journey's Player 1.
+    let mut daemon = Daemon::start_with_env(&root, GRIPPER, &[], &[("DANSTICK_SLOTS", "fixed")]);
+    let before = daemon
+        .wait_for("state", |e| standing(e).len() == 4, 8.0)
+        .expect("four slots never stood");
+    daemon.seat_by_hold_as(&mut pad, 1);
+    pad.emit(EventType::KEY.0, FIRST_KEY, 0);
+    let mut clone = evdev::Device::open(&standing(&before)[&1]).expect("player 1's clone");
     clone.set_nonblocking(true).expect("nonblocking");
+    daemon.pump(0.5);
+    while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
 
     pad.emit(EventType::KEY.0, R4, 1);
     assert!(
@@ -5708,8 +5711,17 @@ fn a_thin_walk_leaves_the_picker_and_the_overlay_fully_driven() {
     std::fs::create_dir_all(&root).expect("mkdir");
     write_thin_profile(&root.join("devices"));
     let mut pad = TestPad::new(THIN);
-    let mut daemon = Daemon::start_with_env(&root, THIN, &[], &[("DANSTICK_NO_AUTOATTACH", "1")]);
-    daemon.seat_by_hold(&mut pad);
+    // Fixed slots: this daemon's own clone node is in its state, whatever else runs beside it.
+    let mut daemon = Daemon::start_with_env(
+        &root,
+        THIN,
+        &[],
+        &[("DANSTICK_NO_AUTOATTACH", "1"), ("DANSTICK_SLOTS", "fixed")],
+    );
+    let before = daemon
+        .wait_for("state", |e| standing(e).len() == 4, 8.0)
+        .expect("four slots never stood");
+    daemon.seat_by_hold_as(&mut pad, 1);
     let state = daemon.last("state").expect("state").clone();
     assert_eq!(state["players"][0]["configured"], false, "{state}");
     assert_eq!(
@@ -5717,12 +5729,9 @@ fn a_thin_walk_leaves_the_picker_and_the_overlay_fully_driven() {
         serde_json::json!(["", "console:generic"]),
         "{state}"
     );
-    let clone_path = danstick_input::pad::clone_nodes()
-        .get("danstick Player 1")
-        .cloned()
-        .expect("player 1's clone");
-    let mut clone = evdev::Device::open(&clone_path).expect("player 1's clone");
+    let mut clone = evdev::Device::open(&standing(&before)[&1]).expect("player 1's clone");
     clone.set_nonblocking(true).expect("nonblocking");
+    pad.emit(EventType::KEY.0, FIRST_KEY, 0);
     daemon.pump(0.5);
     while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
 

@@ -30,6 +30,8 @@ jobs:
           sudo udevadm trigger --subsystem-match=misc --subsystem-match=input
           sudo chmod 0666 /dev/uinput
           ls -l /dev/uinput
+          # `exec` sandboxes a game with bubblewrap; Ubuntu's AppArmor refuses it a user namespace.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: cargo test, every journey made to run
         env:
           DANSTICK_REQUIRE_UINPUT: "1"
