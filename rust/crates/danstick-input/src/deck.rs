@@ -109,6 +109,18 @@ pub fn decode(report: &[u8]) -> Option<(BTreeMap<u16, i32>, BTreeMap<u16, i32>)>
     Some((keys, axes))
 }
 
+/// Opts in to reading the Deck from hidraw; off by default since a Deck read this way
+/// was seen with its buttons back in lizard mode (GOTG, 2026-12-21).
+pub const ENV_ENABLE: &str = "DANSTICK_DECK_HIDRAW";
+
+pub fn enabled() -> bool {
+    enabled_by(std::env::var(ENV_ENABLE).ok().as_deref())
+}
+
+pub fn enabled_by(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
 /// The interface that carries the controls: a vendor collection, not the lizard mouse or keyboard.
 pub fn carries_controls(descriptor: &[u8]) -> bool {
     lizard::application_collections(descriptor)
@@ -119,9 +131,14 @@ pub fn carries_controls(descriptor: &[u8]) -> bool {
 /// The Deck's controls as a pad, when Steam holds them: `evdev` is what discovery
 /// already found, and a `Steam Deck` node among it is read as it is instead.
 pub fn slots(evdev: &[Pad]) -> Vec<Pad> {
-    if evdev
-        .iter()
-        .any(|pad| (pad.vid, pad.pid) == (VENDOR, PRODUCT))
+    slots_if(enabled(), evdev)
+}
+
+fn slots_if(enabled: bool, evdev: &[Pad]) -> Vec<Pad> {
+    if !enabled
+        || evdev
+            .iter()
+            .any(|pad| (pad.vid, pad.pid) == (VENDOR, PRODUCT))
         || !crate::pad::wanted_by_name(NAME)
     {
         return Vec::new();
@@ -474,6 +491,16 @@ mod tests {
     #[test]
     fn a_deck_node_already_found_is_read_as_it_is() {
         let node = STEAM_DECK.pad("event9");
-        assert!(slots(&[node]).is_empty());
+        assert!(slots_if(true, &[node]).is_empty());
+    }
+
+    #[test]
+    fn the_hidraw_source_is_off_unless_asked_for() {
+        assert!(!enabled_by(None));
+        assert!(!enabled_by(Some("")));
+        assert!(!enabled_by(Some("0")));
+        assert!(enabled_by(Some("1")));
+        // Off, discovery adds no Deck whatever the machine has.
+        assert!(slots_if(false, &[]).is_empty());
     }
 }
