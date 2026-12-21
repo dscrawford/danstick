@@ -958,8 +958,7 @@ fn holding_one_pad_back_leaves_the_others_forwarding() {
 }
 
 /// Under the 360 identity the clone is a wired Xbox 360 pad whatever is behind
-/// it: xpad's id, xpad's layout, and xpad's X and Y, which are the kernel's
-/// north and west swapped.
+/// it: xpad's id, xpad's layout, and X and Y where xpad writes them.
 #[test]
 fn under_the_360_identity_the_clone_is_an_xbox_pad_whatever_the_source() {
     needs_uinput!();
@@ -1042,13 +1041,13 @@ fn under_the_360_identity_the_clone_is_an_xbox_pad_whatever_the_source() {
             .expect("emit");
         std::thread::sleep(Duration::from_millis(20));
     };
-    // The kernel's BTN_NORTH is danstick's Y; xpad's Y is 0x134.
+    // BTN_NORTH is 0x133, which xpad writes for X: an xpad-family source keeps it as X (#8).
     emit(&mut source, EventType::KEY.0, KeyCode::BTN_NORTH.code(), 1);
     let _ = republisher.forward(0);
-    assert_eq!(drain_clone(&mut reader), vec![(EventType::KEY.0, 0x134, 1)]);
+    assert_eq!(drain_clone(&mut reader), vec![(EventType::KEY.0, 0x133, 1)]);
     emit(&mut source, EventType::KEY.0, KeyCode::BTN_NORTH.code(), 0);
     let _ = republisher.forward(0);
-    assert_eq!(drain_clone(&mut reader), vec![(EventType::KEY.0, 0x134, 0)]);
+    assert_eq!(drain_clone(&mut reader), vec![(EventType::KEY.0, 0x133, 0)]);
     // A trigger at the top of its range is 255 on the clone.
     emit(&mut source, EventType::ABSOLUTE.0, 0x02, 255);
     let _ = republisher.forward(0);
