@@ -713,6 +713,7 @@ impl Server {
             let _ = self.reactor.unwatch(client.stream.as_fd());
         }
         self.release_scope(fd);
+        self.seating.client_gone(fd);
         if self.focus.as_ref().is_some_and(|focus| focus.fd == fd) {
             info!("the client that focused a player has gone; it is live again");
             self.close_focus(None);
@@ -885,8 +886,12 @@ impl Server {
                 arrive,
             } => {
                 if open {
-                    self.seating
-                        .open(players.clamp(1, i64::from(u16::MAX)) as u32, hold, arrive);
+                    self.seating.open(
+                        players.clamp(1, i64::from(u16::MAX)) as u32,
+                        hold,
+                        arrive,
+                        Some(fd),
+                    );
                     info!(
                         "seating open: {} seat(s), {:.2}s hold",
                         self.seating.seats(),
@@ -1110,6 +1115,7 @@ impl Server {
             self.keyboard_seat = None;
         }
         for slot in &removed {
+            self.seating.turn_away(&slot.pad);
             self.attached
                 .live
                 .remove(&profiles::signature_of(&slot.pad));
