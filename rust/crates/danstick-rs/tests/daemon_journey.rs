@@ -155,6 +155,17 @@ const ARRIVE_SECOND: PadId = PadId {
     pid: 0x001a,
     only: "RSTESTCOME",
 };
+/// Two stream pads arriving: one nobody holds, then one somebody presses.
+const SILENT_ARRIVAL: PadId = PadId {
+    name: "DANSTICK RSTESTSILENT one",
+    pid: 0x0039,
+    only: "RSTESTSILENT",
+};
+const PRESSED_ARRIVAL: PadId = PadId {
+    name: "DANSTICK RSTESTSILENT two",
+    pid: 0x003a,
+    only: "RSTESTSILENT",
+};
 /// And two for two holds that finish inside one tick.
 const TICK_FIRST: PadId = PadId {
     name: "DANSTICK RSTESTTICK one",
@@ -1766,6 +1777,61 @@ fn clone_lines(root: &Path, player: u32) -> Vec<String> {
         .filter(|line| line.contains("-> danstick Player"))
         .map(str::to_owned)
         .collect()
+}
+
+/// A stream client's pad nobody holds gives its seat to an arriving pad somebody presses,
+/// and an arrival with every seat taken is logged as an error.
+#[test]
+fn a_silent_arrival_gives_its_seat_to_a_pressed_one() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let _silent = LiveGuard::new(SILENT_ARRIVAL);
+    let _pressed = LiveGuard::new(PRESSED_ARRIVAL);
+    let root = std::env::temp_dir().join(format!("danstick-silent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let mut daemon = Daemon::start(&root, SILENT_ARRIVAL);
+    daemon.wait_for("state", |_| true, 5.0).expect("a greeting");
+    daemon.send(serde_json::json!({
+        "cmd": "seating", "open": true, "players": 1, "arrive": ["DANSTICK RSTESTSILENT"]
+    }));
+    daemon.pump(0.5);
+
+    let silent = TestPad::new(SILENT_ARRIVAL);
+    let first = daemon
+        .wait_for("claim", |_| true, 5.0)
+        .expect("the first arrival was not seated");
+    assert_eq!(first["name"], SILENT_ARRIVAL.name, "{first}");
+    assert_eq!(first["player"], 1, "{first}");
+
+    daemon.events.clear();
+    let mut pressed = TestPad::new(PRESSED_ARRIVAL);
+    daemon.pump(1.5);
+    assert!(
+        !daemon.events.iter().any(|event| event["event"] == "claim"),
+        "the second arrival took a seat nobody gave up: {:?}",
+        daemon.events
+    );
+    let log = std::fs::read_to_string(root.join("daemon.log")).unwrap_or_default();
+    assert!(
+        log.lines().any(|line| line.contains("ERROR")
+            && line.contains("more pads arrived than there are seats")),
+        "the overflowing arrival was not logged as an error:\n{log}"
+    );
+
+    pressed.emit(EventType::KEY.0, FIRST_KEY, 1);
+    pressed.emit(EventType::KEY.0, FIRST_KEY, 0);
+    let second = daemon
+        .wait_for("claim", |event| event["name"] == PRESSED_ARRIVAL.name, 5.0)
+        .expect("the pressed arrival never took the silent one's seat");
+    assert_eq!(second["player"], 1, "{second}");
+
+    drop(daemon);
+    drop(pressed);
+    drop(silent);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A pad arriving rebuilds the watched set, which could cancel a hold already running.

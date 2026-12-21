@@ -908,6 +908,13 @@ impl Server {
                 self.broadcast(&state);
             }
             Command::Unseat { player } => self.unseat(as_player(player)),
+            Command::SeatPad { node } => {
+                if !self.seating.summon(&node) {
+                    self.broadcast(&events::error(format!(
+                        "no unseated pad at {node} to seat"
+                    )));
+                }
+            }
             Command::SeatKeyboard => self.seat_keyboard(),
             Command::Reserve { players } => self.reserve_seats(players),
             Command::Identity { mode } => self.set_identity(&mode),
@@ -2193,6 +2200,7 @@ impl Server {
                     },
                     at,
                 );
+                self.seating.heard(&vpad.pad.path);
             }
             (vpad.pad.path.clone(), raw_events(&self.scratch))
         };
@@ -2326,7 +2334,17 @@ impl Server {
         for pad in taking {
             let player = danstick_core::announce::next_player(&self.taken_seats());
             if player > self.seating.seats() {
-                info!("{} held a button but every seat is taken", clean(&pad.name));
+                if self.seating.arrives(&pad) {
+                    // A stream client sent more pads than there are seats.
+                    log::error!(
+                        "{} ({}) arrived, but all {} seats are taken: more pads arrived than there are seats",
+                        clean(&pad.name),
+                        pad.event(),
+                        self.seating.seats()
+                    );
+                } else {
+                    info!("{} held a button but every seat is taken", clean(&pad.name));
+                }
                 // This pad's hold only; a full seat must not cancel another pad's join.
                 self.seating.forget(&pad.path);
                 let seats = self.seating.seats();
@@ -2343,6 +2361,7 @@ impl Server {
                 player,
                 pad: pad.clone(),
             });
+            self.seating.seated(&pad.path);
             self.attached
                 .live
                 .insert(profiles::signature_of(&pad), player);
@@ -2376,6 +2395,39 @@ impl Server {
             self.refresh_seating(&mut Scan::default());
         }
         self.note_twins(claimed.twins);
+        for pad in claimed.knocking {
+            self.give_silent_seat(&pad);
+        }
+    }
+
+    /// An arriving pad somebody presses takes the seat of one nobody has pressed, when
+    /// every seat is taken: a stream client's pad nobody holds must not keep out one held.
+    fn give_silent_seat(&mut self, pad: &Pad) {
+        if danstick_core::announce::next_player(&self.taken_seats()) <= self.seating.seats() {
+            return;
+        }
+        let Some(silent) = self
+            .slots_assigned
+            .iter()
+            .filter(|slot| self.seating.silent(&slot.pad))
+            .min_by_key(|slot| slot.player)
+            .cloned()
+        else {
+            return;
+        };
+        warn!(
+            "player {}: {} ({}) has sent nothing, and {} ({}) is pressed: it takes the seat",
+            silent.player,
+            clean(&silent.pad.name),
+            silent.pad.event(),
+            clean(&pad.name),
+            pad.event()
+        );
+        self.unseat(silent.player);
+        if !self.taken_seats().contains(&silent.player) {
+            // Seated by the next tick's arrivals, in the seat just freed.
+            self.seating.readmit(&pad.path);
+        }
     }
 
     /// Hold each claiming pad's Steam pad with its seat.
@@ -2437,6 +2489,7 @@ impl Server {
                 let steam = pad::is_steam_virtual(&vpad.pad);
                 self.seating
                     .note(Origin::Seated { player, steam }, clock - age);
+                self.seating.heard(&vpad.pad.path);
             }
             if pumped.clone_pressed {
                 self.seating.note(Origin::Clone { player }, clock);
@@ -3285,6 +3338,7 @@ impl Server {
                 Origin::Seated { player, steam },
                 clock - clone::event_age(press),
             );
+            self.seating.heard(&vpad.pad.path);
         }
         if self.native.is_some() {
             let events = std::mem::take(&mut self.scratch);
