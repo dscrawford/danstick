@@ -10,16 +10,16 @@ jobs:
     name: nix flake check (tests, fmt, clippy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v31
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - run: nix flake check -L
 
   journeys:
     name: journeys on /dev/uinput (a skip fails)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v31
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - name: uinput, and the nodes it makes, for the runner's user
         run: |
           # The pads the journeys make are root's otherwise: Permission denied on every open.
@@ -33,6 +33,7 @@ jobs:
           # `exec` sandboxes a game with bubblewrap; Ubuntu's AppArmor refuses it a user namespace.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: cargo test, every journey made to run
+        shell: bash   # -o pipefail, so the tee keeps cargo's failure
         env:
           DANSTICK_REQUIRE_UINPUT: "1"
         run: |
@@ -42,4 +43,14 @@ jobs:
             export PKG_CONFIG_PATH="$(nix build --no-link --print-out-paths nixpkgs#udev.dev)/lib/pkgconfig"
             export LIBRARY_PATH="$(nix build --no-link --print-out-paths nixpkgs#sdl3.lib)/lib"
             export LD_LIBRARY_PATH="$LIBRARY_PATH"
-            cargo test --no-fail-fast -- --test-threads=4'
+            cargo test --no-fail-fast -- --test-threads=4 --nocapture' 2>&1 | tee "$RUNNER_TEMP/test.log"
+      # DANSTICK_REQUIRE_UINPUT covers the journeys; every other device test still
+      # prints "skipped:" and passes, so a skip anywhere in the log fails here.
+      - name: No test skipped
+        if: always()
+        run: |
+          if grep -nE '(^|[ .])(skipped|skipping): ' "$RUNNER_TEMP/test.log"; then
+            echo "::error title=tests skipped::$(grep -cE '(^|[ .])(skipped|skipping): ' "$RUNNER_TEMP/test.log") test(s) skipped instead of running; each line above says why"
+            exit 1
+          fi
+          echo "No test skipped."
