@@ -41,6 +41,13 @@ const SLEEPER: PadId = PadId {
     pid: 0x0005,
     only: "RSTESTSLEEPER",
 };
+/// Its own name: two journeys sharing one saw each other's pad when they overlapped.
+const NOSEAT: PadId = PadId {
+    name: "DANSTICK RSTESTNOSEAT",
+    pid: 0x10f4,
+    only: "RSTESTNOSEAT",
+};
+
 const JOINER: PadId = PadId {
     name: "DANSTICK RSTESTSOLOSEAT",
     pid: 0x0006,
@@ -278,11 +285,17 @@ fn signature(id: PadId) -> String {
     format!("{PAD_VID:04x}:{:04x}:{}", id.pid, id.name)
 }
 
+/// Whether a journey can run; under DANSTICK_REQUIRE_UINPUT=1 (CI) a skip is a failure.
 fn uinput_writable() -> bool {
-    std::fs::OpenOptions::new()
+    let writable = std::fs::OpenOptions::new()
         .write(true)
         .open("/dev/uinput")
-        .is_ok()
+        .is_ok();
+    assert!(
+        writable || std::env::var("DANSTICK_REQUIRE_UINPUT").as_deref() != Ok("1"),
+        "/dev/uinput is not writable and DANSTICK_REQUIRE_UINPUT=1: the journeys would not run"
+    );
+    writable
 }
 
 struct LiveGuard {
@@ -1612,7 +1625,11 @@ fn a_capture_is_not_lost_when_the_next_person_joins() {
     let stored = serde_json::json!({
         "signature": format!("1209:{:04x}:{}", KEEP_FIRST.pid, KEEP_FIRST.name),
         "name": KEEP_FIRST.name,
-        "mappings": {"": {"layout": "snes", "buttons": {"a": {"kind": "button", "index": 4}}}}
+        "mappings": {"": {"layout": "snes", "buttons": {
+            "a": {"kind": "button", "index": 4}, "b": {"kind": "button", "index": 1},
+            "dpup": {"kind": "button", "index": 12}, "dpdown": {"kind": "button", "index": 13},
+            "dpleft": {"kind": "button", "index": 14}, "dpright": {"kind": "button", "index": 15},
+        }}}
     });
     std::fs::write(
         root.join("devices").join(profile_filename(KEEP_FIRST)),
@@ -1962,11 +1979,11 @@ fn a_pad_cannot_take_a_seat_that_does_not_exist() {
         eprintln!("skipped: /dev/uinput is not writable");
         return;
     }
-    let _guard = LiveGuard::new(JOINER);
+    let _guard = LiveGuard::new(NOSEAT);
     let root = std::env::temp_dir().join(format!("danstick-seating-full-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("run/danstick")).expect("mkdir");
-    let mut pad = TestPad::new(JOINER);
+    let mut pad = TestPad::new(NOSEAT);
 
     let assignments = serde_json::json!([
         {"player": 1, "path": "/dev/input/event9998", "name": "Someone Else",
@@ -1978,7 +1995,7 @@ fn a_pad_cannot_take_a_seat_that_does_not_exist() {
     )
     .expect("seed");
 
-    let mut daemon = Daemon::start(&root, JOINER);
+    let mut daemon = Daemon::start(&root, NOSEAT);
     daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 1}));
     daemon.events.clear();
     pad.hold(FIRST_KEY, 0.8);
@@ -2192,6 +2209,7 @@ fn a_seated_pad_is_rebound_and_finished_from_the_pad_with_no_session() {
     std::thread::sleep(Duration::from_millis(400));
 
     // Long-hold A: the finish ring fills, and holding on ends the run with no release.
+    // Two controls cannot drive a menu, so this early finish keeps nothing.
     daemon.events.clear();
     pad.emit(EventType::KEY.0, FIRST_KEY + 2, 1);
     daemon.pump(1.2);
@@ -2208,7 +2226,10 @@ fn a_seated_pad_is_rebound_and_finished_from_the_pad_with_no_session() {
     let finished = daemon
         .wait_for("mapping", |e| e["done"] == true, 6.0)
         .expect("the hold finished the wizard without a release");
-    assert_eq!(finished["stored"], true, "{finished}");
+    assert_eq!(
+        finished["stored"], false,
+        "two controls were saved: {finished}"
+    );
     assert!(
         daemon
             .events
@@ -2216,6 +2237,36 @@ fn a_seated_pad_is_rebound_and_finished_from_the_pad_with_no_session() {
             .any(|e| e["event"] == "finish" && e["frac"] == 1.0),
         "the ring is shown full before the wizard closes"
     );
+    pad.emit(EventType::KEY.0, FIRST_KEY + 2, 0);
+    daemon.pump(0.3);
+    let walked = std::fs::read_dir(&daemon.profiles)
+        .expect("profiles")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains("one"))
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+        .find(|stored| stored["mappings"][""]["buttons"].is_object());
+    assert!(
+        walked.is_none(),
+        "a two-control walk reached the profile store: {walked:?}"
+    );
+
+    // Walked as far as A, B and the d-pad, an early finish keeps it.
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "map", "player": 1, "layout": "snes"}));
+    daemon
+        .wait_for("mapping", |e| e["done"] == false, 6.0)
+        .expect("the wizard opened again");
+    for step in 0..8u16 {
+        daemon.tap_until_bound(&mut pad, FIRST_KEY + 4 + step, u64::from(step) + 1);
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    daemon.events.clear();
+    pad.emit(EventType::KEY.0, FIRST_KEY + 2, 1);
+    let finished = daemon
+        .wait_for("mapping", |e| e["done"] == true, 6.0)
+        .expect("the hold finished the wizard");
+    assert_eq!(finished["stored"], true, "{finished}");
     pad.emit(EventType::KEY.0, FIRST_KEY + 2, 0);
     daemon.pump(0.3);
 
@@ -2236,7 +2287,7 @@ fn a_seated_pad_is_rebound_and_finished_from_the_pad_with_no_session() {
         .expect("buttons");
     assert_eq!(
         buttons.len(),
-        2,
+        8,
         "an early finish keeps what was bound: {stored}"
     );
     let state = daemon.last("state").expect("state").clone();
@@ -2251,7 +2302,7 @@ fn a_seated_pad_is_rebound_and_finished_from_the_pad_with_no_session() {
         .expect("the wizard opened again");
     assert_eq!(
         seeded["captured"].as_object().map(|c| c.len()),
-        Some(2),
+        Some(8),
         "the run is seeded from the stored capture: {seeded}"
     );
     pad.tap(FIRST_KEY + 5);
@@ -2917,14 +2968,17 @@ fn a_back_button_added_to_a_presses_a_until_it_is_forgotten() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("mkdir");
     let mut pad = TestPad::with_grips(GRIPPER);
-    let mut daemon = Daemon::start(&root, GRIPPER);
-    daemon.seat_by_hold(&mut pad);
-    let clone_path = danstick_input::pad::clone_nodes()
-        .get("danstick Player 1")
-        .cloned()
-        .expect("player 1's clone");
-    let mut clone = evdev::Device::open(&clone_path).expect("player 1's clone");
+    // Fixed slots: this daemon's own clone node, not another journey's Player 1.
+    let mut daemon = Daemon::start_with_env(&root, GRIPPER, &[], &[("DANSTICK_SLOTS", "fixed")]);
+    let before = daemon
+        .wait_for("state", |e| standing(e).len() == 4, 8.0)
+        .expect("four slots never stood");
+    daemon.seat_by_hold_as(&mut pad, 1);
+    pad.emit(EventType::KEY.0, FIRST_KEY, 0);
+    let mut clone = evdev::Device::open(&standing(&before)[&1]).expect("player 1's clone");
     clone.set_nonblocking(true).expect("nonblocking");
+    daemon.pump(0.5);
+    while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
 
     pad.emit(EventType::KEY.0, R4, 1);
     assert!(
@@ -2953,6 +3007,24 @@ fn a_back_button_added_to_a_presses_a_until_it_is_forgotten() {
         profile["buttons"]["a"].is_array(),
         "R4 is A's second input: {profile}"
     );
+    assert!(
+        profile["buttons"]["b"].is_object(),
+        "the pad's own controls stay beside R4, not R4 alone: {profile}"
+    );
+    // A second input is the game's: the picker's clone stays the pad's own (UI controls are fixed).
+    daemon.pump(0.5);
+    while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
+    pad.emit(EventType::KEY.0, R4, 1);
+    assert!(
+        !clone_reports(&mut clone, FIRST_KEY, 1, 0.5),
+        "R4 pressed A in the picker: a walk reached the UI"
+    );
+    pad.emit(EventType::KEY.0, R4, 0);
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "scope", "console": "snes"}));
+    daemon
+        .wait_for("state", |e| e["scope"]["console"] == "snes", 5.0)
+        .expect("the scope never took");
     daemon.pump(0.5);
 
     while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
@@ -2966,6 +3038,18 @@ fn a_back_button_added_to_a_presses_a_until_it_is_forgotten() {
         clone_reports(&mut clone, FIRST_KEY, 0, 1.0),
         "A stayed down"
     );
+    for code in [FIRST_KEY, FIRST_KEY + 1] {
+        pad.emit(EventType::KEY.0, code, 1);
+        assert!(
+            clone_reports(&mut clone, code, 1, 1.0),
+            "{code:#x} went dead when R4 joined A"
+        );
+        pad.emit(EventType::KEY.0, code, 0);
+        assert!(
+            clone_reports(&mut clone, code, 0, 1.0),
+            "{code:#x} stayed down"
+        );
+    }
 
     // A pad whose layout has no back buttons cannot walk one alone.
     daemon.events.clear();
@@ -4135,8 +4219,8 @@ fn write_played_profile(dir: &Path) {
         "signature": signature(PLAYED),
         "seeding": "generic",
         "mappings": {
-            "": {"layout": "generic", "buttons": {"a": button(0), "b": button(1)}},
-            "console:n64": {"layout": "n64", "buttons": {"b": button(0), "a": button(1)}},
+            "": {"layout": "generic", "buttons": {"a": button(0), "b": button(1), "dpup": button(12), "dpdown": button(13), "dpleft": button(14), "dpright": button(15)}},
+            "console:n64": {"layout": "n64", "buttons": {"b": button(0), "a": button(1), "dpup": button(12), "dpdown": button(13), "dpleft": button(14), "dpright": button(15)}},
         },
     });
     std::fs::create_dir_all(dir).expect("profiles dir");
@@ -4472,10 +4556,10 @@ fn write_twinpad_profile(dir: &Path) {
         "signature": signature(TWINPAD),
         "seeding": "generic",
         "mappings": {
-            "": {"layout": "generic", "buttons": {"a": button(0), "b": button(1)}},
+            "": {"layout": "generic", "buttons": {"a": button(0), "b": button(1), "dpup": button(12), "dpdown": button(13), "dpleft": button(14), "dpright": button(15)}},
             "console:snes": {
                 "layout": "generic",
-                "buttons": {"a": [button(0), button(2)], "b": button(1)}
+                "buttons": {"a": [button(0), button(2)], "b": button(1), "dpup": button(12), "dpdown": button(13), "dpleft": button(14), "dpright": button(15)}
             },
         },
     });
@@ -4985,13 +5069,20 @@ const OWN: PadId = PadId {
 /// to the third key, which is the game's business only.
 fn write_own_profile(dir: &Path) {
     let button = |index: u32| serde_json::json!({"kind": "button", "index": index});
+    // Whole walks: a thinner one is passed over as unwalked.
+    let walk = |layout: &str, a: u32| {
+        serde_json::json!({"layout": layout, "buttons": {
+            "a": button(a), "b": button(1),
+            "dpup": button(12), "dpdown": button(13), "dpleft": button(14), "dpright": button(15),
+        }})
+    };
     let profile = serde_json::json!({
         "signature": format!("{PAD_VID:04x}:{:04x}:DANSTICK {} a", OWN.pid, OWN.only),
         "seeding": "generic",
         "mappings": {
-            "": {"layout": "generic", "buttons": {"a": button(0), "b": button(1)}},
-            "console:n64": {"layout": "n64", "buttons": {"a": button(2), "b": button(1)}},
-            "level:ui": {"layout": "generic", "buttons": {"a": button(3), "b": button(1)}},
+            "": walk("generic", 0),
+            "console:n64": walk("n64", 2),
+            "level:ui": walk("generic", 3),
         },
     });
     std::fs::create_dir_all(dir).expect("profiles dir");
@@ -5600,4 +5691,150 @@ fn seats_switched_off_by_two_connections_are_each_their_own_and_survive_a_replug
         .wait_for("state", |e| e["ports_off"].is_null(), 5.0)
         .expect("seat 2 never came on when its connection died");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+const THIN: PadId = PadId {
+    name: "DANSTICK RSTESTTHIN",
+    pid: 0x10f3,
+    only: "RSTESTTHIN",
+};
+
+/// The Deck's file from 2026-12-20: a walk ended three presses in, A on the third key.
+fn write_thin_profile(dir: &Path) {
+    let button = |index: u32| serde_json::json!({"kind": "button", "index": index});
+    let walk = serde_json::json!({"layout": "generic", "buttons": {
+        "a": button(2), "b": button(0), "x": button(1),
+    }});
+    let profile = serde_json::json!({
+        "signature": signature(THIN),
+        "mappings": {"": walk.clone(), "console:generic": walk},
+    });
+    std::fs::create_dir_all(dir).expect("profiles dir");
+    std::fs::write(
+        dir.join(profile_filename(THIN)),
+        serde_json::to_string_pretty(&profile).expect("json"),
+    )
+    .expect("a profile");
+}
+
+/// UI controls never move: with a three-control walk stored, the picker's clone
+/// still has every button and the d-pad, and the overlay hears the chords and
+/// the menu's buttons as the pad's own.
+#[test]
+fn a_thin_walk_leaves_the_picker_and_the_overlay_fully_driven() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let _guard = LiveGuard::new(THIN);
+    let root = std::env::temp_dir().join(format!("danstick-thin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    write_thin_profile(&root.join("devices"));
+    let mut pad = TestPad::new(THIN);
+    // Fixed slots: this daemon's own clone node is in its state, whatever else runs beside it.
+    let mut daemon = Daemon::start_with_env(
+        &root,
+        THIN,
+        &[],
+        &[("DANSTICK_NO_AUTOATTACH", "1"), ("DANSTICK_SLOTS", "fixed")],
+    );
+    let before = daemon
+        .wait_for("state", |e| standing(e).len() == 4, 8.0)
+        .expect("four slots never stood");
+    daemon.seat_by_hold_as(&mut pad, 1);
+    let state = daemon.last("state").expect("state").clone();
+    assert_eq!(state["players"][0]["configured"], false, "{state}");
+    assert_eq!(
+        state["players"][0]["thin"],
+        serde_json::json!(["", "console:generic"]),
+        "{state}"
+    );
+    let mut clone = evdev::Device::open(&standing(&before)[&1]).expect("player 1's clone");
+    clone.set_nonblocking(true).expect("nonblocking");
+    pad.emit(EventType::KEY.0, FIRST_KEY, 0);
+    daemon.pump(0.5);
+    while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
+
+    // The picker: every button the pad has is the clone's, by its own code.
+    for code in [0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b] {
+        pad.emit(EventType::KEY.0, code, 1);
+        assert!(
+            clone_reports(&mut clone, code, 1, 1.0),
+            "{code:#x} is dead in the picker"
+        );
+        pad.emit(EventType::KEY.0, code, 0);
+        assert!(
+            clone_reports(&mut clone, code, 0, 1.0),
+            "{code:#x} stayed down"
+        );
+    }
+    pad.emit(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0Y.0, -1);
+    assert!(
+        clone_reports_axis(&mut clone, AbsoluteAxisCode::ABS_HAT0Y.0, -1, 1.0),
+        "the d-pad is dead in the picker"
+    );
+    pad.emit(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0Y.0, 0);
+    daemon.pump(0.3);
+
+    // The overlay's chords: L, R, Select and Start, heard as the pad's own.
+    let _watch = ask_on_a_connection(&daemon, serde_json::json!({"cmd": "native"}), |state| {
+        state["native"] == true
+    });
+    daemon
+        .wait_for("state", |e| e["native"] == true, 5.0)
+        .expect("the watch never opened");
+    daemon.pump(0.3);
+    for (code, name) in [
+        (0x136, "leftshoulder"),
+        (0x137, "rightshoulder"),
+        (0x13a, "back"),
+        (0x13b, "start"),
+        (0x130, "a"),
+    ] {
+        daemon.events.clear();
+        pad.emit(EventType::KEY.0, code, 1);
+        daemon
+            .wait_for("native", |e| e["control"] == name && e["down"] == true, 3.0)
+            .unwrap_or_else(|| panic!("the chord watch did not hear {name}"));
+        pad.emit(EventType::KEY.0, code, 0);
+        daemon.pump(0.2);
+    }
+
+    // The menu: A is the pad's A, B its B, not the walk's.
+    let _menu = ask_on_a_connection(
+        &daemon,
+        serde_json::json!({"cmd": "focus", "player": 1}),
+        |state| state["focus"] == 1,
+    );
+    daemon
+        .wait_for("state", |e| e["focus"] == 1, 5.0)
+        .expect("the focus never opened");
+    daemon.pump(0.3);
+    for (code, name) in [(0x130, "a"), (0x131, "b"), (0x136, "leftshoulder")] {
+        daemon.events.clear();
+        pad.emit(EventType::KEY.0, code, 1);
+        daemon
+            .wait_for("focus", |e| e["control"] == name && e["down"] == true, 3.0)
+            .unwrap_or_else(|| panic!("the menu did not hear the pad's own {name}"));
+        pad.emit(EventType::KEY.0, code, 0);
+        daemon.pump(0.2);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn clone_reports_axis(clone: &mut evdev::Device, code: u16, value: i32, seconds: f64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs_f64(seconds);
+    while Instant::now() < deadline {
+        if let Ok(events) = clone.fetch_events() {
+            if events
+                .filter(|e| e.event_type() == EventType::ABSOLUTE)
+                .any(|e| e.code() == code && e.value() == value)
+            {
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
 }

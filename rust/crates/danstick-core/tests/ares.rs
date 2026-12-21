@@ -127,3 +127,28 @@ fn only_five_ports_exist() {
     assert!(ares_own().contains("VirtualPad5"));
     assert!(!ares_own().contains("VirtualPad6"));
 }
+
+/// danstick#8 read X and Y the way xpad writes them everywhere but here.
+#[test]
+fn x_and_y_read_the_clones_x_and_y_not_each_other() {
+    let indices = standard();
+    let source = |name: &str| {
+        ares::CONTROLS
+            .iter()
+            .find(|(control, _)| *control == name)
+            .map(|(_, source)| *source)
+            .expect("a control")
+    };
+    let guid = "030000005e0400008e02000010010000";
+    let line = |name| ares::assignment(guid, source(name), &indices).expect("bound");
+    assert!(
+        line("X..West").ends_with("/3/2"),
+        "X is button 2, BTN_X: {}",
+        line("X..West")
+    );
+    assert!(
+        line("Y..North").ends_with("/3/3"),
+        "Y is button 3, BTN_Y: {}",
+        line("Y..North")
+    );
+}

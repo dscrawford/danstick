@@ -23,6 +23,20 @@ pub struct Mapping {
 }
 
 impl Mapping {
+    /// Enough to drive a menu: confirm, back, and four directions on the d-pad or left stick.
+    ///
+    /// A walk ended a few presses in was saved as the Deck's whole profile once,
+    /// and left it with A, B and X and nothing to move with.
+    pub fn steers_a_menu(&self) -> bool {
+        use crate::Control::*;
+        let has = |control: crate::Control| self.buttons.contains_key(control.as_str());
+        let all = |set: [crate::Control; 4]| set.into_iter().all(has);
+        has(A)
+            && has(B)
+            && (all([DpadUp, DpadDown, DpadLeft, DpadRight])
+                || all([LeftStickUp, LeftStickDown, LeftStickLeft, LeftStickRight]))
+    }
+
     /// The bindings, as the enum the rest of the crate uses.
     pub fn resolved(&self) -> BTreeMap<crate::Control, Binding> {
         self.buttons
@@ -61,6 +75,24 @@ impl Mapping {
                 }
             }
         }
+    }
+
+    /// One more input for `control`, on a walk that starts from the pad's own controls if empty.
+    ///
+    /// Added to nothing, the one input became the whole walk and every other button went dead.
+    pub fn add_beside(
+        &mut self,
+        own: &BTreeMap<crate::Control, Binding>,
+        control: &str,
+        binding: Binding,
+    ) {
+        if self.buttons.is_empty() {
+            self.buttons = own
+                .iter()
+                .map(|(control, binding)| (control.to_string(), *binding))
+                .collect();
+        }
+        self.add(control, binding);
     }
 
     /// The `buttons` object as it is written: one binding, or a list with the twins.
@@ -174,18 +206,30 @@ impl Profile {
             .unwrap_or("")
     }
 
-    /// Whether any scope has been captured.
+    /// Whether any scope holds a walk that can drive a menu; a thinner one counts as unwalked.
     pub fn has_bindings(&self) -> bool {
-        self.mappings.values().any(|m| !m.buttons.is_empty())
+        self.mappings.values().any(Mapping::steers_a_menu)
     }
 
-    /// Most specific scope wins; empty scopes skipped.
+    /// Scopes holding a walk too thin to drive a menu, which every reader passes over.
+    pub fn thin_scopes(&self) -> Vec<String> {
+        self.mappings
+            .iter()
+            .filter(|(_, m)| !m.buttons.is_empty() && !m.steers_a_menu())
+            .map(|(scope, _)| scope.clone())
+            .collect()
+    }
+
+    /// The walk under `scope_key`, if it can drive a menu.
+    pub fn usable(&self, scope_key: &str) -> Option<&Mapping> {
+        self.mappings.get(scope_key).filter(|m| m.steers_a_menu())
+    }
+
+    /// Most specific scope wins; empty and thin scopes skipped.
     pub fn resolve(&self, console: &str, game: &str) -> (String, Mapping) {
         for candidate in scope::order(console, game) {
-            if let Some(found) = self.mappings.get(&candidate) {
-                if !found.buttons.is_empty() {
-                    return (candidate, found.clone());
-                }
+            if let Some(found) = self.usable(&candidate) {
+                return (candidate, found.clone());
             }
         }
         (scope::UNIVERSAL.to_owned(), Mapping::default())
@@ -197,9 +241,13 @@ impl Profile {
         let universal_is_empty = self
             .mappings
             .get(scope::UNIVERSAL)
-            .map(|m| m.buttons.is_empty())
+            .map(|m| !m.steers_a_menu())
             .unwrap_or(true);
-        if scope_key != scope::UNIVERSAL && universal_is_empty && means_generic(&captured) {
+        if scope_key != scope::UNIVERSAL
+            && universal_is_empty
+            && means_generic(&captured)
+            && captured.steers_a_menu()
+        {
             self.mappings.insert(scope::UNIVERSAL.to_owned(), captured);
         }
     }
@@ -417,11 +465,38 @@ mod tests {
     use super::*;
     use crate::binding::Binding;
 
-    fn capture(control: &str, index: i32) -> Mapping {
+    /// Confirm, back and the d-pad, on buttons nothing else in these tests uses.
+    fn steering() -> BTreeMap<String, Binding> {
+        [
+            ("a", 90),
+            ("b", 91),
+            ("dpup", 92),
+            ("dpdown", 93),
+            ("dpleft", 94),
+            ("dpright", 95),
+        ]
+        .into_iter()
+        .map(|(control, index)| (control.to_owned(), Binding::button(index)))
+        .collect()
+    }
+
+    /// One control and nothing else: a walk too thin to drive anything.
+    fn one(control: &str, index: i32) -> Mapping {
         Mapping {
             buttons: [(control.to_owned(), Binding::button(index))]
                 .into_iter()
                 .collect(),
+            layout: "n64".to_owned(),
+            ..Mapping::default()
+        }
+    }
+
+    /// A walk that drives a menu, with `control` on button `index`.
+    fn capture(control: &str, index: i32) -> Mapping {
+        let mut buttons = steering();
+        buttons.insert(control.to_owned(), Binding::button(index));
+        Mapping {
+            buttons,
             extra: BTreeMap::new(),
             layout: "n64".to_owned(),
             name: String::new(),
@@ -595,6 +670,105 @@ mod tests {
         let (found, mapping) = profile.resolve("n64", "n64/mario");
         assert_eq!(found, scope::UNIVERSAL);
         assert!(mapping.buttons.is_empty());
+    }
+
+    /// The Deck's file from 2026-12-20: a walk ended three presses in, under both scopes.
+    fn three_presses() -> Mapping {
+        Mapping {
+            buttons: [("a", 0), ("b", 1), ("x", 2)]
+                .into_iter()
+                .map(|(control, index)| (control.to_owned(), Binding::button(index)))
+                .collect(),
+            layout: "generic".to_owned(),
+            ..Mapping::default()
+        }
+    }
+
+    #[test]
+    fn a_walk_needs_confirm_back_and_four_directions_to_drive_a_menu() {
+        assert!(!three_presses().steers_a_menu());
+        assert!(capture("x", 2).steers_a_menu());
+        let mut by_stick = three_presses();
+        for half in [
+            "leftstick_up",
+            "leftstick_down",
+            "leftstick_left",
+            "leftstick_right",
+        ] {
+            by_stick.buttons.insert(half.to_owned(), Binding::button(7));
+        }
+        assert!(by_stick.steers_a_menu());
+        by_stick.buttons.remove("b");
+        assert!(!by_stick.steers_a_menu());
+    }
+
+    #[test]
+    fn a_profile_holding_only_a_thin_walk_reads_as_unwalked() {
+        let mut profile = Profile::default();
+        profile
+            .mappings
+            .insert(scope::UNIVERSAL.to_owned(), three_presses());
+        profile
+            .mappings
+            .insert("console:generic".to_owned(), three_presses());
+        assert!(!profile.has_bindings());
+        assert_eq!(profile.thin_scopes(), vec!["", "console:generic"]);
+        let (found, mapping) = profile.resolve("generic", "");
+        assert_eq!(found, scope::UNIVERSAL);
+        assert!(
+            mapping.buttons.is_empty(),
+            "the pad's own controls drive it"
+        );
+    }
+
+    #[test]
+    fn a_thin_game_walk_falls_through_to_the_whole_one_beneath_it() {
+        let mut profile = Profile::default();
+        profile.record(scope::UNIVERSAL, capture("x", 2));
+        profile
+            .mappings
+            .insert("console:n64".to_owned(), three_presses());
+        assert_eq!(profile.resolve("n64", "").0, scope::UNIVERSAL);
+    }
+
+    #[test]
+    fn a_thin_walk_never_becomes_the_default_and_a_whole_one_replaces_a_thin_default() {
+        let mut profile = Profile::default();
+        profile.record("console:snes", three_presses());
+        assert!(!profile.mappings.contains_key(scope::UNIVERSAL));
+        profile
+            .mappings
+            .insert(scope::UNIVERSAL.to_owned(), three_presses());
+        profile.record("console:snes", walked("generic", "x", 2));
+        assert!(profile.mappings[scope::UNIVERSAL].steers_a_menu());
+    }
+
+    #[test]
+    fn one_more_input_on_an_unwalked_pad_keeps_every_other_control() {
+        let own = crate::xbox::own_bindings(
+            &[
+                0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13A, 0x13B, 0x220, 0x221, 0x222, 0x223,
+                0x225,
+            ],
+            &BTreeMap::new(),
+            crate::standard::Faces::Positional,
+        );
+        let mut mapping = Mapping::default();
+        let r4 = Binding::button(12);
+        mapping.add_beside(&own, "a", r4);
+        assert_eq!(mapping.all("a"), [own[&crate::Control::A], r4]);
+        assert_eq!(mapping.buttons["b"], own[&crate::Control::B]);
+        assert_eq!(mapping.buttons.len(), own.len());
+        assert!(mapping.steers_a_menu());
+    }
+
+    #[test]
+    fn one_more_input_on_a_walk_leaves_the_walk_as_it_was() {
+        let mut mapping = capture("x", 2);
+        let before = mapping.buttons.clone();
+        mapping.add_beside(&BTreeMap::new(), "a", Binding::button(30));
+        assert_eq!(mapping.buttons, before);
+        assert_eq!(mapping.all("a"), [Binding::button(90), Binding::button(30)]);
     }
 
     fn walked(layout: &str, control: &str, index: i32) -> Mapping {
@@ -816,7 +990,14 @@ mod tests {
         let raw = serde_json::json!({
             "signature": "0079:1879:Pad",
             "layout": "n64",
-            "buttons": {"a": {"kind": "button", "index": 1}},
+            "buttons": {
+                "a": {"kind": "button", "index": 1},
+                "b": {"kind": "button", "index": 2},
+                "dpup": {"kind": "button", "index": 3},
+                "dpdown": {"kind": "button", "index": 4},
+                "dpleft": {"kind": "button", "index": 5},
+                "dpright": {"kind": "button", "index": 6},
+            },
         });
         let (profile, _) = Profile::from_value(&raw);
         assert_eq!(profile.layout(), "");
@@ -890,7 +1071,7 @@ mod tests {
     #[test]
     fn forgetting_a_control_drops_its_second_inputs_and_nothing_else() {
         let mut profile = Profile::default();
-        let mut mapping = capture("a", 1);
+        let mut mapping = one("a", 1);
         mapping.add("b", Binding::button(2));
         mapping.add("a", Binding::button(19));
         profile.record("console:xboxseries", mapping);
@@ -907,8 +1088,8 @@ mod tests {
     #[test]
     fn forgetting_the_last_control_or_the_scope_drops_the_scope() {
         let mut profile = Profile::default();
-        profile.record("console:n64", capture("a", 1));
-        profile.record("game:x", capture("a", 1));
+        profile.record("console:n64", one("a", 1));
+        profile.record("game:x", one("a", 1));
         assert!(profile.forget("console:n64", Some("a")));
         assert!(!profile.mappings.contains_key("console:n64"));
         assert!(profile.forget("game:x", None));

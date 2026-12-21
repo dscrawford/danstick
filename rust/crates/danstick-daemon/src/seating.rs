@@ -24,6 +24,8 @@ pub struct Seating {
     echoes: Echoes,
     /// Name prefixes of pads seated as they appear, with no hold (#16).
     arrive: Vec<String>,
+    /// The client that set `arrive`; its going clears it.
+    arrive_by: Option<i32>,
     /// Arriving pads refused a seat (every seat taken), not offered one again until they go.
     turned_away: Vec<PathBuf>,
 }
@@ -76,22 +78,49 @@ impl Seating {
     }
 
     /// Opens for `seats` players; `hold` or `arrive` omitted leaves it unchanged.
-    pub fn open(&mut self, seats: u32, hold: Option<f64>, arrive: Option<Vec<String>>) {
+    pub fn open(
+        &mut self,
+        seats: u32,
+        hold: Option<f64>,
+        arrive: Option<Vec<String>>,
+        by: Option<i32>,
+    ) {
         self.open = true;
         self.seats = seats.max(1);
         if let Some(seconds) = hold {
             self.assigner.set_hold_seconds(seconds);
         }
         if let Some(prefixes) = arrive {
+            self.arrive_by = by.filter(|_| !prefixes.is_empty());
             self.arrive = prefixes;
         }
     }
 
+    /// The client that asked for arrivals has gone: they end with its session.
+    pub fn client_gone(&mut self, fd: i32) {
+        if self.arrive_by == Some(fd) {
+            self.arrive.clear();
+            self.arrive_by = None;
+        }
+    }
+
     /// Whether `pad` is one seated on arrival: its controls are already somebody else's mapping.
+    ///
+    /// Only a device made in software (uinput, as Sunshine's and Wolf's pads are):
+    /// a Bluetooth or USB pad that happens to be called "Sunshine x" still holds.
     pub fn arrives(&self, pad: &Pad) -> bool {
-        self.arrive
-            .iter()
-            .any(|prefix| pad.name.starts_with(prefix.as_str()))
+        pad.syspath.to_string_lossy().contains("/devices/virtual/")
+            && self
+                .arrive
+                .iter()
+                .any(|prefix| pad.name.starts_with(prefix.as_str()))
+    }
+
+    /// An arriving pad unseated on purpose: not seated again until it goes and comes back.
+    pub fn turn_away(&mut self, pad: &Pad) {
+        if self.arrives(pad) && !self.turned_away.contains(&pad.path) {
+            self.turned_away.push(pad.path.clone());
+        }
     }
 
     /// Watched pads that take a seat now, in the order their nodes were made.
@@ -339,13 +368,13 @@ mod tests {
     fn opening_without_a_length_leaves_the_one_already_set() {
         let mut seating = Seating::with_hold(1.5);
         assert_eq!(seating.hold_seconds(), 1.5);
-        seating.open(4, None, None);
+        seating.open(4, None, None, None);
         assert_eq!(
             seating.hold_seconds(),
             1.5,
             "a caller who did not ask reset it"
         );
-        seating.open(4, Some(0.5), None);
+        seating.open(4, Some(0.5), None, None);
         assert_eq!(seating.hold_seconds(), 0.5);
         // Closing frees the pads; the length is a setting, not a claim.
         seating.close();
@@ -355,7 +384,7 @@ mod tests {
     #[test]
     fn closing_lets_go_of_everything() {
         let mut seating = Seating::default();
-        seating.open(4, None, None);
+        seating.open(4, None, None, None);
         assert!(seating.is_open());
         assert_eq!(seating.seats(), 4);
         seating.close();
@@ -367,14 +396,14 @@ mod tests {
     #[test]
     fn opening_with_no_seats_still_has_one() {
         let mut seating = Seating::default();
-        seating.open(0, None, None);
+        seating.open(0, None, None, None);
         assert_eq!(seating.seats(), 1);
     }
 
     #[test]
     fn the_same_set_of_pads_is_not_a_change() {
         let mut seating = Seating::default();
-        seating.open(4, None, None);
+        seating.open(4, None, None, None);
         // Nodes no machine has, so nothing opens here or on a build machine.
         let present = [pad("event90001"), pad("event90002")];
         assert!(
@@ -400,16 +429,18 @@ mod tests {
         );
     }
 
+    /// A uinput pad, as Sunshine makes them.
     fn named(event: &str, name: &str) -> Pad {
         Pad {
             name: name.to_owned(),
+            syspath: PathBuf::from("/sys/devices/virtual/input/input40"),
             ..pad(event)
         }
     }
 
     fn arriving(pads: Vec<Pad>) -> Seating {
         let mut seating = Seating::default();
-        seating.open(4, None, Some(vec!["Sunshine ".to_owned()]));
+        seating.open(4, None, Some(vec!["Sunshine ".to_owned()]), Some(7));
         seating.pads = pads;
         seating
     }
@@ -432,9 +463,9 @@ mod tests {
     #[test]
     fn no_prefixes_seats_nobody_on_arrival() {
         let mut seating = arriving(vec![named("event9", "Sunshine X-Box Series pad")]);
-        seating.open(4, None, Some(Vec::new()));
+        seating.open(4, None, Some(Vec::new()), None);
         assert!(seating.arrivals(&[]).is_empty());
-        seating.open(4, None, None);
+        seating.open(4, None, None, None);
         assert!(
             seating.arrivals(&[]).is_empty(),
             "omitted keeps the empty list"
@@ -452,6 +483,43 @@ mod tests {
             seating.arrivals(&[]),
             vec![0],
             "closing forgets who was turned away"
+        );
+    }
+
+    #[test]
+    fn only_a_pad_made_in_software_arrives_by_its_name() {
+        let seating = arriving(Vec::new());
+        let bluetooth = Pad {
+            syspath: PathBuf::from("/sys/devices/pci0000:00/0000:00:14.0/usb1/1-3/input/input12"),
+            ..named("event4", "Sunshine Pro Controller")
+        };
+        assert!(
+            !seating.arrives(&bluetooth),
+            "a real pad named Sunshine took a seat unheld"
+        );
+        assert!(seating.arrives(&named("event9", "Sunshine X-Box Series pad")));
+    }
+
+    #[test]
+    fn an_arrival_unseated_on_purpose_is_not_seated_again_next_tick() {
+        let mut seating = arriving(vec![named("event9", "Sunshine X-Box Series pad")]);
+        seating.turn_away(&named("event9", "Sunshine X-Box Series pad"));
+        assert!(seating.arrivals(&[]).is_empty());
+    }
+
+    #[test]
+    fn arrivals_end_with_the_client_that_asked_for_them() {
+        let mut seating = arriving(vec![named("event9", "Sunshine X-Box Series pad")]);
+        seating.client_gone(3);
+        assert_eq!(
+            seating.arrivals(&[]),
+            vec![0],
+            "another client leaving changes nothing"
+        );
+        seating.client_gone(7);
+        assert!(
+            seating.arrivals(&[]).is_empty(),
+            "arrive outlived its session"
         );
     }
 

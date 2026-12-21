@@ -104,6 +104,15 @@ to the Deck, stop Steam, run it, start Steam:
 seen with its buttons back in lizard mode (keys, not a pad) in GOTG sessions, so
 the source waits for that cause to be understood.
 
+Before it is on by default again (audit, 2026-12-21): one long-lived fd per
+Deck, shared by seating and the republisher, so danstick's count on the node
+never passes through zero on a seat change; never a write while Steam owns the
+node (today's source is read-only); the fd closed on purpose when Steam's
+mirrors (28de:11ff) go, since that last close is what lets hid-steam restore
+lizard mode and its own node. Every open and close is logged (`deck: opened`,
+`deck: closed`) to set beside the kernel's `Steam Deck '<serial>' connected`
+lines.
+
 With Steam up, danstick reads the Deck's vendor hidraw node itself
 (`danstick_input::deck`), beside Steam, and seats it as `Steam Deck`. Steam's
 mirror has no back buttons, and the reports do. They are decoded as hid-steam's

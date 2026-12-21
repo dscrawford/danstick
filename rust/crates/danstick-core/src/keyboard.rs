@@ -17,6 +17,7 @@ pub fn seat_state(player: u32) -> crate::state::PlayerState {
         icon: SEAT_ICON.to_owned(),
         configured: true,
         mappings: Vec::new(),
+        thin: Vec::new(),
         published: false,
         keyboard: true,
         mouse: true,
