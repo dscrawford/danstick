@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  flake-check:
+    name: nix flake check (tests, fmt, clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix flake check -L
+
+  journeys:
+    name: journeys on /dev/uinput (a skip fails)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: uinput for the runner's user
+        run: |
+          sudo modprobe uinput
+          sudo chmod 0666 /dev/uinput
+          ls -l /dev/uinput
+      - name: cargo test, every journey made to run
+        env:
+          DANSTICK_REQUIRE_UINPUT: "1"
+        run: |
+          cd rust
+          nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#pkg-config \
+            nixpkgs#udev nixpkgs#sdl3 nixpkgs#bubblewrap --command bash -c '
+            export PKG_CONFIG_PATH="$(nix build --no-link --print-out-paths nixpkgs#udev.dev)/lib/pkgconfig"
+            export LIBRARY_PATH="$(nix build --no-link --print-out-paths nixpkgs#sdl3.lib)/lib"
+            export LD_LIBRARY_PATH="$LIBRARY_PATH"
+            cargo test -- --test-threads=4'
