@@ -3842,7 +3842,7 @@ impl Server {
             Some(republisher) => republisher
                 .pads
                 .iter()
-                .filter(|vpad| vpad.gone || !vpad.pad.path.exists())
+                .filter(|vpad| vpad.gone || !pad::still_there(&vpad.pad))
                 .map(|vpad| (vpad.player, vpad.pad.path.display().to_string()))
                 .collect(),
             None => return,
@@ -3854,20 +3854,59 @@ impl Server {
             warn!("player {player}: {path} is gone; reopening");
         }
         let pads = discover();
-        for slot in &mut self.slots_assigned {
-            if !slot.pad.path.exists() {
-                let signature = profiles::signature_of(&slot.pad);
-                if let Some(found) = pads
-                    .iter()
-                    .find(|pad| profiles::signature_of(pad) == signature)
-                {
-                    slot.pad = found.clone();
-                }
-            }
-        }
+        self.rewire_returned(&pads);
         if let Err(error) = self.start_republisher() {
             warn!("could not reopen after a reconnect ({error}); will retry");
         }
+    }
+
+    /// Points every seat whose pad is away at the node it came back on, if it has:
+    /// its old node may be live again under another device by now.
+    fn rewire_returned(&mut self, pads: &[Pad]) {
+        let mut taken: Vec<PathBuf> = self
+            .slots_assigned
+            .iter()
+            .filter(|slot| pad::still_there(&slot.pad))
+            .map(|slot| slot.pad.path.clone())
+            .collect();
+        for slot in &mut self.slots_assigned {
+            if pad::still_there(&slot.pad) {
+                continue;
+            }
+            if let Some(found) = pad::returned(&slot.pad, pads, &taken) {
+                info!(
+                    "player {}: {} is back at {}",
+                    slot.player,
+                    clean(&found.name),
+                    found.event()
+                );
+                taken.push(found.path.clone());
+                slot.pad = found.clone();
+            }
+        }
+    }
+
+    /// The seat `pad` is coming back to: one of its signature whose pad is away,
+    /// at its address first; else any seat of its signature (a second pad of one model).
+    fn seat_returning_to(&self, pad: &Pad) -> Option<usize> {
+        let signature = profiles::signature_of(pad);
+        let same: Vec<usize> = self
+            .slots_assigned
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| profiles::signature_of(&slot.pad) == signature)
+            .map(|(at, _)| at)
+            .collect();
+        let away = |at: &usize| !pad::still_there(&self.slots_assigned[*at].pad);
+        same.iter()
+            .copied()
+            .filter(away)
+            .find(|at| {
+                let was = &self.slots_assigned[*at].pad;
+                was.phys == pad.phys && was.uniq == pad.uniq
+            })
+            .or_else(|| same.iter().copied().find(away))
+            .or_else(|| same.first().copied())
     }
 
     fn poll_controller_changes(&mut self, scan: &mut Scan) {
@@ -4154,12 +4193,16 @@ impl Server {
             self.rebuild_for_attach(entry.player, &pad);
             return;
         }
-        if let Some(existing) = self
-            .slots_assigned
-            .iter()
-            .find(|slot| profiles::signature_of(&slot.pad) == signature)
-        {
-            let player = existing.player;
+        if let Some(at) = self.seat_returning_to(&pad) {
+            let player = self.slots_assigned[at].player;
+            if !pad::still_there(&self.slots_assigned[at].pad) {
+                info!(
+                    "player {player}: {} is back at {}",
+                    clean(&pad.name),
+                    pad.event()
+                );
+                self.slots_assigned[at].pad = pad.clone();
+            }
             self.attached.live.insert(signature, player);
             self.rebuild_for_attach(player, &pad);
             return;

@@ -16,6 +16,51 @@ pub fn is_danstick_clone(name: &str, phys: &str) -> bool {
     phys.starts_with(VIRTUAL_PHYS_PREFIX) || name.starts_with(crate::clone::VIRTUAL_PREFIX)
 }
 
+/// Whether a device called `name` with these ids is `pad`, whatever node it is on.
+pub fn is_same_controller(pad: &Pad, name: &str, vid: u16, pid: u16) -> bool {
+    pad.name == name && pad.vid == vid && pad.pid == pid
+}
+
+/// Whether the device at `pad`'s node is still `pad`: a freed `eventN` goes to
+/// the next device made, so the node being there does not say whose it is.
+pub fn still_there(pad: &Pad) -> bool {
+    let event = pad.event();
+    if !event.starts_with("event") {
+        return pad.path.exists();
+    }
+    let device = Path::new("/sys/class/input").join(event).join("device");
+    let read = |leaf: &str| {
+        std::fs::read_to_string(device.join(leaf))
+            .ok()
+            .map(|text| text.trim().to_owned())
+    };
+    let hex = |leaf: &str| read(leaf).and_then(|text| u16::from_str_radix(&text, 16).ok());
+    match (read("name"), hex("id/vendor"), hex("id/product")) {
+        (Some(name), Some(vid), Some(pid)) => is_same_controller(pad, &name, vid, pid),
+        _ => false,
+    }
+}
+
+/// The pad `wanted` came back as: by signature, skipping nodes `taken` by other
+/// seats, at its phys/uniq first (what tells two pads of one model apart).
+pub fn returned<'a>(wanted: &Pad, candidates: &'a [Pad], taken: &[PathBuf]) -> Option<&'a Pad> {
+    let same: Vec<&Pad> = candidates
+        .iter()
+        .filter(|pad| is_same_controller(wanted, &pad.name, pad.vid, pad.pid))
+        .filter(|pad| !taken.contains(&pad.path))
+        .collect();
+    let addressed = !wanted.phys.is_empty() || !wanted.uniq.is_empty();
+    if addressed {
+        if let Some(found) = same
+            .iter()
+            .find(|pad| pad.phys == wanted.phys && pad.uniq == wanted.uniq)
+        {
+            return Some(found);
+        }
+    }
+    same.first().copied()
+}
+
 /// A physical joypad node, as udev enumerates it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pad {
@@ -747,5 +792,76 @@ mod tests {
     fn the_virtual_prefix_is_what_the_clones_are_published_under() {
         assert_eq!(VIRTUAL_PHYS_PREFIX, "danstick/");
         assert!(crate::clone::virtual_phys(1).starts_with(VIRTUAL_PHYS_PREFIX));
+    }
+
+    #[test]
+    fn a_returning_pad_is_found_by_signature_and_its_address_first() {
+        let wanted = pad(
+            "8BitDo Pro 2",
+            "e8:47:3a:00:e2:e2",
+            "e4:17:d8:aa:bb:cc",
+            0x2dc8,
+            0x6003,
+            "event20",
+        );
+        let twin = pad(
+            "8BitDo Pro 2",
+            "e8:47:3a:00:e2:e2",
+            "e4:17:d8:11:22:33",
+            0x2dc8,
+            0x6003,
+            "event24",
+        );
+        let back = pad(
+            "8BitDo Pro 2",
+            "e8:47:3a:00:e2:e2",
+            "e4:17:d8:aa:bb:cc",
+            0x2dc8,
+            0x6003,
+            "event25",
+        );
+        let other = pad("E2E Other Pad", "", "", 0x2aaa, 0x5bbb, "event21");
+        let present = vec![other.clone(), twin.clone(), back.clone()];
+        assert_eq!(
+            returned(&wanted, &present, &[]),
+            Some(&back),
+            "its own address wins"
+        );
+        assert_eq!(
+            returned(&wanted, &[other.clone(), twin.clone()], &[]),
+            Some(&twin),
+            "with no pad at its address, one of its model will do"
+        );
+        assert_eq!(
+            returned(&wanted, &present, &[back.path.clone(), twin.path.clone()]),
+            None,
+            "a node another seat holds is never offered"
+        );
+        assert_eq!(returned(&wanted, &[other], &[]), None);
+    }
+
+    #[test]
+    fn a_clone_on_a_dropped_pads_node_is_not_that_pad() {
+        let gone = pad(
+            "8BitDo Pro 2",
+            "e8:47:3a:00:e2:e2",
+            "",
+            0x2dc8,
+            0x6003,
+            "event20",
+        );
+        assert!(!is_same_controller(
+            &gone,
+            "danstick Player 1",
+            0x2dc8,
+            0x6003
+        ));
+        assert!(!is_same_controller(&gone, "8BitDo Pro 2", 0x2dc8, 0x6006));
+        assert!(is_same_controller(&gone, "8BitDo Pro 2", 0x2dc8, 0x6003));
+        let nowhere = pad("8BitDo Pro 2", "", "", 0x2dc8, 0x6003, "event99999");
+        assert!(
+            !still_there(&nowhere),
+            "a node that is not there holds nobody"
+        );
     }
 }

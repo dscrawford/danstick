@@ -5904,3 +5904,174 @@ fn clone_reports_axis(clone: &mut evdev::Device, code: u16, value: i32, seconds:
     }
     false
 }
+
+/// Three for the evening the third pad dropped out and came back on another node.
+const RETURN: PadId = PadId {
+    name: "DANSTICK RSTESTRETURN",
+    pid: 0x0050,
+    only: "RSTESTRETURN",
+};
+/// Whatever the kernel makes next takes the dropped pad's node number.
+const STRANGER: PadId = PadId {
+    name: "DANSTICK RSTESTRETURN stranger",
+    pid: 0x0060,
+    only: "RSTESTRETURN",
+};
+
+/// The players whose clone reports a press from `pad`, with the clones drained first.
+fn heard_by(clones: &mut [(u64, evdev::Device)], pad: &mut TestPad) -> Vec<u64> {
+    for (_, device) in clones.iter_mut() {
+        while device
+            .fetch_events()
+            .map(|events| events.count())
+            .unwrap_or(0)
+            > 0
+        {}
+    }
+    pad.tap(FIRST_KEY);
+    std::thread::sleep(Duration::from_millis(600));
+    let mut heard = Vec::new();
+    for (player, device) in clones.iter_mut() {
+        if let Ok(events) = device.fetch_events() {
+            if events
+                .filter(|event| event.event_type() == EventType::KEY)
+                .any(|event| event.value() == 1)
+            {
+                heard.push(*player);
+            }
+        }
+    }
+    heard
+}
+
+/// A pad drops out, its node number goes to the next device made, and it comes
+/// back on another: its seat follows the controller, not the node.
+#[test]
+fn a_pad_that_drops_and_returns_drives_only_its_own_seat() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let names = ["a", "b", "c"];
+    let _guards: Vec<LiveGuard> = names
+        .iter()
+        .enumerate()
+        .map(|(at, letter)| {
+            LiveGuard::for_signature(format!(
+                "{PAD_VID:04x}:{:04x}:DANSTICK {} {letter}",
+                RETURN.pid + at as u16,
+                RETURN.only
+            ))
+        })
+        .chain(std::iter::once(LiveGuard::new(STRANGER)))
+        .collect();
+    let root = std::env::temp_dir().join(format!("danstick-return-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let mut pads = four_pads(RETURN);
+    pads.truncate(3);
+    // The 360 identity, so the seats can be published ahead and their nodes known.
+    let mut daemon =
+        Daemon::start_with_env(&root, RETURN, &[], &[("DANSTICK_PAD_IDENTITY", "xbox360")]);
+    daemon.wait_for("state", |_| true, 5.0).expect("a greeting");
+    daemon.pump(2.0);
+    daemon.send(serde_json::json!({"cmd": "reserve", "players": 3}));
+    let state = daemon
+        .wait_for(
+            "state",
+            |event| {
+                event["reserved"]
+                    .as_array()
+                    .is_some_and(|seats| seats.len() == 3)
+            },
+            6.0,
+        )
+        .expect("three seats were never reserved");
+    let mut clones: Vec<(u64, evdev::Device)> = state["reserved"]
+        .as_array()
+        .expect("reserved")
+        .iter()
+        .map(|seat| {
+            let device = evdev::Device::open(seat["node"].as_str().expect("a node")).expect("open");
+            device.set_nonblocking(true).expect("nonblocking");
+            (seat["player"].as_u64().expect("a player"), device)
+        })
+        .collect();
+
+    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 3}));
+    for (at, pad) in pads.iter_mut().enumerate() {
+        let name = format!("DANSTICK {} {}", RETURN.only, names[at]);
+        daemon.events.clear();
+        let claim = daemon.hold_until_claimed(pad, |event| event["name"] == name);
+        assert_eq!(claim["player"], at as u64 + 1, "{claim}");
+        daemon
+            .wait_for("state", |event| event["state"] == "ready", 10.0)
+            .expect("ready after a seat was taken");
+        daemon.pump(0.5);
+    }
+    for (at, pad) in pads.iter_mut().enumerate() {
+        let player = at as u64 + 1;
+        assert_eq!(heard_by(&mut clones, pad), vec![player], "before the drop");
+    }
+
+    // Out of range: the node is freed, and the next device made takes its number.
+    let third = pads.pop().expect("the third pad");
+    drop(third);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut stranger = TestPad::new(STRANGER);
+    // Past the stale check (2 s), which reopens every seat whose pad has gone.
+    daemon.pump(3.5);
+    for (at, pad) in pads.iter_mut().enumerate() {
+        let player = at as u64 + 1;
+        assert_eq!(
+            heard_by(&mut clones, pad),
+            vec![player],
+            "while the third pad is away"
+        );
+    }
+    assert_eq!(
+        heard_by(&mut clones, &mut stranger),
+        Vec::<u64>::new(),
+        "a device on the dropped pad's node number was taken for the pad"
+    );
+
+    // Back, on whatever node is free now.
+    let mut third = TestPad::with_id(
+        &format!("DANSTICK {} c", RETURN.only),
+        PAD_VID,
+        RETURN.pid + 2,
+    );
+    let back = daemon.wait_for(
+        "state",
+        |event| {
+            event["players"].as_array().is_some_and(|players| {
+                players
+                    .iter()
+                    .any(|seat| seat["player"] == 3 && seat["published"] == true)
+            })
+        },
+        10.0,
+    );
+    assert!(
+        back.is_some(),
+        "the returning pad was never published again: {:?}",
+        daemon.last("state")
+    );
+    daemon.pump(1.0);
+    for (at, pad) in pads.iter_mut().enumerate() {
+        let player = at as u64 + 1;
+        assert_eq!(heard_by(&mut clones, pad), vec![player], "after the return");
+    }
+    assert_eq!(
+        heard_by(&mut clones, &mut third),
+        vec![3],
+        "the returning pad does not drive its own seat, and only its own"
+    );
+    assert_eq!(heard_by(&mut clones, &mut stranger), Vec::<u64>::new());
+
+    drop(daemon);
+    drop(pads);
+    drop(third);
+    drop(stranger);
+    let _ = std::fs::remove_dir_all(&root);
+}
