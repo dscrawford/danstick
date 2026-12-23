@@ -3914,6 +3914,9 @@ impl Server {
         self.rewrite_consumers_reusing();
         let event = self.controller_event(announce::ACTION_ADDED, player, found, "");
         self.broadcast(&event);
+        // The roster names the seat's node; without this it keeps the dropped one.
+        let state = self.state_event();
+        self.broadcast(&state);
         true
     }
 

@@ -6041,20 +6041,21 @@ fn a_pad_that_drops_and_returns_drives_only_its_own_seat() {
         PAD_VID,
         RETURN.pid + 2,
     );
+    let node = third.event();
     let back = daemon.wait_for(
         "state",
         |event| {
             event["players"].as_array().is_some_and(|players| {
-                players
-                    .iter()
-                    .any(|seat| seat["player"] == 3 && seat["published"] == true)
+                players.iter().any(|seat| {
+                    seat["player"] == 3 && seat["published"] == true && seat["node"] == node
+                })
             })
         },
         10.0,
     );
     assert!(
         back.is_some(),
-        "the returning pad was never published again: {:?}",
+        "the roster never put the returning pad ({node}) back in seat 3: {:?}",
         daemon.last("state")
     );
     daemon.pump(1.0);
