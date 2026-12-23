@@ -20,7 +20,7 @@ use log::{info, warn};
 
 use crate::deck;
 use crate::motion;
-use crate::pad::{Pad, VIRTUAL_PHYS_PREFIX};
+use crate::pad::{self, Pad, VIRTUAL_PHYS_PREFIX};
 use crate::triton;
 
 /// pid.codes, the open-source vendor id: a real vendor's would impersonate their hardware.
@@ -424,6 +424,21 @@ pub fn open_source(pad: &Pad, grab: bool) -> Result<Source, CloneError> {
         return Ok(Source::Deck(Box::new(source)));
     }
     let mut source = Device::open(&pad.path).map_err(open_error)?;
+    // The node number is reused as soon as the pad drops out, often by a clone
+    // of danstick's own: opened as the pad, it would feed one seat another's input.
+    let id = source.input_id();
+    let name = source.name().unwrap_or("");
+    if !pad::is_same_controller(pad, name, id.vendor(), id.product()) {
+        return Err(open_error(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the node now belongs to {name} ({:04x}:{:04x}), not {}",
+                id.vendor(),
+                id.product(),
+                pad.name
+            ),
+        )));
+    }
     let _ = source.set_nonblocking(true);
     if grab {
         if let Err(error) = source.grab() {

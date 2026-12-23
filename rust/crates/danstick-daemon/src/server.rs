@@ -3838,36 +3838,109 @@ impl Server {
             return;
         }
         self.last_stale_check = clock;
-        let stale: Vec<(u32, String)> = match &self.republisher {
-            Some(republisher) => republisher
-                .pads
-                .iter()
-                .filter(|vpad| vpad.gone || !vpad.pad.path.exists())
-                .map(|vpad| (vpad.player, vpad.pad.path.display().to_string()))
-                .collect(),
-            None => return,
+        let Some(republisher) = self.republisher.as_ref() else {
+            return;
         };
+        let stale: Vec<(usize, u32, Pad)> = republisher
+            .pads
+            .iter()
+            .enumerate()
+            .filter(|(_, vpad)| vpad.gone || !pad::still_there(&vpad.pad))
+            .map(|(index, vpad)| (index, vpad.player, vpad.pad.clone()))
+            .collect();
         if stale.is_empty() {
             return;
         }
-        for (player, path) in &stale {
-            warn!("player {player}: {path} is gone; reopening");
-        }
         let pads = discover();
-        for slot in &mut self.slots_assigned {
-            if !slot.pad.path.exists() {
-                let signature = profiles::signature_of(&slot.pad);
-                if let Some(found) = pads
-                    .iter()
-                    .find(|pad| profiles::signature_of(pad) == signature)
-                {
-                    slot.pad = found.clone();
-                }
+        let mut taken: Vec<PathBuf> = self
+            .slots_assigned
+            .iter()
+            .filter(|slot| pad::still_there(&slot.pad))
+            .map(|slot| slot.pad.path.clone())
+            .collect();
+        for (index, player, was) in stale {
+            let Some(found) = pad::returned(&was, &pads, &taken).cloned() else {
+                debug!("player {player}: {} is still away", clean(&was.name));
+                continue;
+            };
+            if self.resume_seat(index, player, &found) {
+                taken.push(found.path);
             }
         }
-        if let Err(error) = self.start_republisher() {
-            warn!("could not reopen after a reconnect ({error}); will retry");
+    }
+
+    /// The pad of seat `player` is back as `found`: it takes its clone back where
+    /// the game holds it. Nobody else's seat is touched.
+    fn resume_seat(&mut self, index: usize, player: u32, found: &Pad) -> bool {
+        let mut source = match clone::open_source(found, true) {
+            Ok(source) => source,
+            Err(error) => {
+                debug!("player {player}: not resumed yet ({error})");
+                return false;
+            }
+        };
+        source.drain();
+        let Some(republisher) = self.republisher.as_mut() else {
+            return false;
+        };
+        if let Some(vpad) = republisher.pads.get(index) {
+            let _ = self.reactor.unwatch(vpad.source.as_fd());
         }
+        republisher.resume(index, found.clone(), source);
+        if let Some(vpad) = republisher.pads.get(index) {
+            if let Err(error) = self
+                .reactor
+                .watch(vpad.source.as_fd(), Watched::Source(index))
+            {
+                warn!("player {player}: could not watch its source: {error}");
+            }
+        }
+        if let Some(slot) = self
+            .slots_assigned
+            .iter_mut()
+            .find(|slot| slot.player == player)
+        {
+            slot.pad = found.clone();
+        }
+        info!(
+            "player {player}: {} is back at {}; its clone is kept",
+            clean(&found.name),
+            found.event()
+        );
+        self.attached
+            .live
+            .insert(profiles::signature_of(found), player);
+        self.save_assignments();
+        self.rewrite_consumers_reusing();
+        let event = self.controller_event(announce::ACTION_ADDED, player, found, "");
+        self.broadcast(&event);
+        // The roster names the seat's node; without this it keeps the dropped one.
+        let state = self.state_event();
+        self.broadcast(&state);
+        true
+    }
+
+    /// The seat `pad` is coming back to: one of its signature whose pad is away,
+    /// at its address first; else any seat of its signature (a second pad of one model).
+    fn seat_returning_to(&self, pad: &Pad) -> Option<usize> {
+        let signature = profiles::signature_of(pad);
+        let same: Vec<usize> = self
+            .slots_assigned
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| profiles::signature_of(&slot.pad) == signature)
+            .map(|(at, _)| at)
+            .collect();
+        let away = |at: &usize| !pad::still_there(&self.slots_assigned[*at].pad);
+        same.iter()
+            .copied()
+            .filter(away)
+            .find(|at| {
+                let was = &self.slots_assigned[*at].pad;
+                was.phys == pad.phys && was.uniq == pad.uniq
+            })
+            .or_else(|| same.iter().copied().find(away))
+            .or_else(|| same.first().copied())
     }
 
     fn poll_controller_changes(&mut self, scan: &mut Scan) {
@@ -4154,12 +4227,22 @@ impl Server {
             self.rebuild_for_attach(entry.player, &pad);
             return;
         }
-        if let Some(existing) = self
-            .slots_assigned
-            .iter()
-            .find(|slot| profiles::signature_of(&slot.pad) == signature)
-        {
-            let player = existing.player;
+        if let Some(at) = self.seat_returning_to(&pad) {
+            let player = self.slots_assigned[at].player;
+            if !pad::still_there(&self.slots_assigned[at].pad) {
+                let index = self.republisher.as_ref().and_then(|republisher| {
+                    republisher
+                        .pads
+                        .iter()
+                        .position(|vpad| vpad.player == player)
+                });
+                if let Some(index) = index {
+                    // Not resumed yet (udev's permissions lag): the stale check tries again.
+                    self.resume_seat(index, player, &pad);
+                    return;
+                }
+                self.slots_assigned[at].pad = pad.clone();
+            }
             self.attached.live.insert(signature, player);
             self.rebuild_for_attach(player, &pad);
             return;
