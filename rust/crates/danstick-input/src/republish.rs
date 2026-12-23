@@ -7,7 +7,8 @@ use danstick_core::tuning::{Debouncer, Tuning};
 use evdev::{EventType, InputEvent};
 use log::warn;
 
-use crate::clone::{forwarded, VirtualPad};
+use crate::clone::{forwarded, Source, VirtualPad};
+use crate::pad::Pad;
 
 const FRAME_HINT: usize = 64;
 
@@ -79,6 +80,17 @@ impl Republisher {
     }
 
     /// Take on one more pad, returning its index; earlier indices still mean the same pad.
+    /// A gone pad's seat takes a new source; its clone stays where the game holds it.
+    pub fn resume(&mut self, index: usize, pad: Pad, source: Source) {
+        self.release_pad(index);
+        let Some(vpad) = self.pads.get_mut(index) else {
+            return;
+        };
+        vpad.pad = pad;
+        vpad.source = source;
+        vpad.gone = false;
+    }
+
     pub fn add(&mut self, pad: VirtualPad) -> usize {
         self.pads.push(pad);
         self.held_back.push(false);
