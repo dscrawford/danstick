@@ -1192,15 +1192,20 @@ impl Server {
             info!("player {seat}: unseated (was away)");
         }
         self.close_focus_on(&targets);
-        self.stop_republisher();
+        self.leave_republisher(&targets);
         self.replace_left_slots(&targets);
         if self.slots_assigned.is_empty() {
             // Fixed slots are still there to be bound, seated or not.
+            self.stop_republisher();
             self.rewrite_consumers();
             self.state = STATE_IDLE;
         } else {
-            if let Err(error) = self.start_republisher() {
-                warn!("could not republish after unseating: {error}");
+            if self.republisher.is_none() {
+                if let Err(error) = self.start_republisher() {
+                    warn!("could not republish after unseating: {error}");
+                }
+            } else {
+                self.rewrite_consumers();
             }
             self.state = if self.republisher.is_some() {
                 STATE_READY
@@ -1217,6 +1222,80 @@ impl Server {
         self.refresh_seating(&mut Scan::default());
         let state = self.state_event();
         self.broadcast(&state);
+    }
+
+    /// Takes the seats `left` out of the republisher; every other seat keeps its
+    /// clone and its source as they are, so a game playing on them notices nothing.
+    fn leave_republisher(&mut self, left: &[u32]) {
+        let Some(republisher) = self.republisher.as_mut() else {
+            return;
+        };
+        for vpad in &republisher.pads {
+            let _ = self.reactor.unwatch(vpad.source.as_fd());
+            let _ = self.reactor.unwatch(vpad.clone.as_fd());
+            if let Some(sensor) = vpad.sensor.as_ref() {
+                let _ = self.reactor.unwatch(sensor.as_fd());
+            }
+        }
+        let mut gone = Vec::new();
+        while let Some(at) = republisher
+            .pads
+            .iter()
+            .position(|vpad| left.contains(&vpad.player))
+        {
+            gone.extend(republisher.remove(at));
+        }
+        for (index, vpad) in republisher.pads.iter().enumerate() {
+            let watched = self
+                .reactor
+                .watch(vpad.source.as_fd(), Watched::Source(index))
+                .and_then(|()| {
+                    self.reactor
+                        .watch(vpad.clone.as_fd(), Watched::Clone(index))
+                });
+            if let Err(error) = watched {
+                warn!(
+                    "player {}: could not watch its pad again: {error}",
+                    vpad.player
+                );
+            }
+            if let Some(sensor) = vpad.sensor.as_ref() {
+                if let Err(error) = self.reactor.watch(sensor.as_fd(), Watched::Motion(index)) {
+                    warn!(
+                        "player {}: could not watch its motion sensor again: {error}",
+                        vpad.player
+                    );
+                }
+            }
+        }
+        if republisher.pads.is_empty() {
+            self.republisher = None;
+        }
+        // A fixed slot's clone outlives its pad: back to waiting, quiet, at its node.
+        let standing = self.slot_policy.standing();
+        let mut kept: BTreeMap<u32, evdev::uinput::VirtualDevice> = BTreeMap::new();
+        for vpad in gone {
+            let player = vpad.player;
+            if player > standing {
+                continue;
+            }
+            let mut device = vpad.into_clone();
+            if let Err(error) = clone::quiet(&mut device) {
+                warn!("slot {player}: could not quiet its clone: {error}");
+            }
+            kept.insert(player, device);
+        }
+        let nodes = clone::nodes_of(&mut kept);
+        for (player, device) in kept {
+            match nodes.get(&player) {
+                Some(node) => {
+                    self.reserved_nodes.insert(player, node.clone());
+                    self.reserved.insert(player, device);
+                }
+                None => warn!("slot {player}: its clone has no node; it is made again"),
+            }
+        }
+        self.sync_republish_pause();
     }
 
     /// Replaces the fixed slots that `left` vacated, according to the leave policy.
