@@ -2281,7 +2281,14 @@ impl Server {
 
     fn on_seating_read(&mut self, index: usize) {
         let clock = now();
-        self.seating.read(index, clock);
+        if self.seating.read(index, clock) {
+            return;
+        }
+        // A gone node reads as ready for ever: stop watching it, and let the next tick drop it.
+        if let Some(source) = self.seating.sources().get(index) {
+            let _ = self.reactor.unwatch(source.as_fd());
+        }
+        self.seating_gate.reset();
     }
 
     fn close_seating(&mut self) {
