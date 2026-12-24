@@ -4047,12 +4047,7 @@ impl Server {
         if self.held_for.as_ref() == Some(&key) {
             return;
         }
-        // Nothing seated and nothing listened to: nothing to look for.
-        let known = if pads.is_empty() {
-            Vec::new()
-        } else {
-            siblings::scan()
-        };
+        let known = siblings::scan(&pads);
         let wanted: BTreeSet<PathBuf> = pads
             .iter()
             .flat_map(|pad| siblings::of(pad, &known))
