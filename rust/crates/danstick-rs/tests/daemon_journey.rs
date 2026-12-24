@@ -6496,3 +6496,199 @@ fn a_pad_that_goes_while_seating_listens_is_dropped_at_once() {
     drop(daemon);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Three seated under fixed slots, for one whose pad goes while the others play on.
+const LEAVING: PadId = PadId {
+    name: "DANSTICK RSTESTLEAVING a",
+    pid: 0x1100,
+    only: "RSTESTLEAVING",
+};
+
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
+
+/// A clone's axis as the kernel holds it now: its value and its declared range.
+fn axis_now(clone: &evdev::Device, code: u16) -> AbsInfo {
+    clone
+        .get_absinfo()
+        .expect("absinfo")
+        .find(|(axis, _)| axis.0 == code)
+        .map(|(_, info)| info)
+        .unwrap_or_else(|| panic!("the clone has no axis {code}"))
+}
+
+/// What the clone's ABS_X reads with the pad's stick left, centred and right, ending held left.
+fn stick_travel(daemon: &mut Daemon, pad: &mut TestPad, clone: &evdev::Device) -> [i32; 3] {
+    let mut read = [0; 3];
+    for (at, value) in [0, 128, 255, 0].into_iter().enumerate() {
+        pad.emit(EventType::ABSOLUTE.0, ABS_X, value);
+        daemon.pump(0.3);
+        if at < 3 {
+            read[at] = axis_now(clone, ABS_X).value();
+        }
+    }
+    read
+}
+
+/// The owner's evening: three pads seated, the third's battery dies while the
+/// other two walk with their left sticks held. The two clones stay the devices
+/// the game opened, still held where their sticks are, with their full travel.
+#[test]
+fn a_seat_leaving_leaves_the_other_seats_clones_alone() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let names = ["a", "b", "c"];
+    let _guards: Vec<LiveGuard> = names
+        .iter()
+        .enumerate()
+        .map(|(at, letter)| {
+            LiveGuard::for_signature(format!(
+                "{PAD_VID:04x}:{:04x}:DANSTICK {} {letter}",
+                LEAVING.pid + at as u16,
+                LEAVING.only
+            ))
+        })
+        .collect();
+    let root = std::env::temp_dir().join(format!("danstick-leaving-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let mut pads = four_pads(LEAVING);
+    pads.truncate(3);
+    let mut daemon = Daemon::spawn(
+        &root,
+        LEAVING,
+        &[],
+        &[("DANSTICK_SLOTS", "fixed")],
+        Some(&root.join("daemon.log")),
+    );
+    let before = daemon
+        .wait_for("state", |e| standing(e).len() == 4, 8.0)
+        .expect("four slots never stood");
+    let nodes = standing(&before);
+    for (at, pad) in pads.iter_mut().enumerate() {
+        daemon.seat_by_hold_as(pad, at as u64 + 1);
+        daemon.pump(0.5);
+    }
+    let clones: Vec<evdev::Device> = [1, 2]
+        .iter()
+        .map(|player| {
+            let device = evdev::Device::open(&nodes[player]).expect("open a clone");
+            device.set_nonblocking(true).expect("nonblocking");
+            device
+        })
+        .collect();
+    let mut travel = Vec::new();
+    for (pad, clone) in pads.iter_mut().zip(&clones) {
+        travel.push(stick_travel(&mut daemon, pad, clone));
+        pad.emit(EventType::ABSOLUTE.0, ABS_Y, 255);
+    }
+    daemon.pump(0.3);
+    let held: Vec<(AbsInfo, AbsInfo)> = clones
+        .iter()
+        .map(|clone| (axis_now(clone, ABS_X), axis_now(clone, ABS_Y)))
+        .collect();
+    for (at, (x, y)) in held.iter().enumerate() {
+        assert!(
+            x.value() < -30000 && y.value() > 30000,
+            "player {}'s held stick never reached its clone: x {} y {}",
+            at + 1,
+            x.value(),
+            y.value()
+        );
+    }
+    let made: Vec<usize> = [1, 2]
+        .iter()
+        .map(|p| clone_lines(&root, *p).len())
+        .collect();
+
+    // The battery dies: its node goes (ENODEV), and the overlay unseats it on `removed`.
+    drop(pads.pop());
+    daemon.pump(1.0);
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "unseat", "player": 3}));
+    let left = daemon
+        .wait_for("state", |e| standing(e).contains_key(&3), 8.0)
+        .expect("slot 3 did not stand again");
+    assert_eq!(standing(&left)[&3], nodes[&3], "slot 3 moved: {left}");
+    // Past the stale check (2 s) too.
+    daemon.pump(2.5);
+
+    // Everything wrong is said at once: which of these broke is the finding.
+    let mut wrong: Vec<String> = Vec::new();
+    for (at, clone) in clones.iter().enumerate() {
+        let player = at as u32 + 1;
+        let again = clone_lines(&root, player);
+        if again.len() != made[at] {
+            wrong.push(format!(
+                "player {player}'s clone was worked out again: {:?}",
+                &again[made[at]..]
+            ));
+        }
+        let (was_x, was_y) = held[at];
+        for (name, now, was) in [
+            ("ABS_X", axis_now(clone, ABS_X), was_x),
+            ("ABS_Y", axis_now(clone, ABS_Y), was_y),
+        ] {
+            let range = |info: AbsInfo| {
+                (
+                    info.minimum(),
+                    info.maximum(),
+                    info.fuzz(),
+                    info.flat(),
+                    info.resolution(),
+                )
+            };
+            if range(now) != range(was) {
+                wrong.push(format!(
+                    "player {player}'s {name} range went from {:?} to {:?}",
+                    range(was),
+                    range(now)
+                ));
+            }
+            if now.value() != was.value() {
+                wrong.push(format!(
+                    "player {player}'s {name} read {} with its stick still held at {}",
+                    now.value(),
+                    was.value()
+                ));
+            }
+        }
+    }
+    for (at, (pad, clone)) in pads.iter_mut().zip(&clones).enumerate() {
+        let now = stick_travel(&mut daemon, pad, clone);
+        eprintln!(
+            "LEAVING player {}: ABS_X left/centre/right {:?} before player 3 left, {now:?} after",
+            at + 1,
+            travel[at]
+        );
+        if now != travel[at] {
+            wrong.push(format!(
+                "player {}'s stick (left, centre, right) read {:?}, now {now:?}",
+                at + 1,
+                travel[at]
+            ));
+        }
+    }
+    let mut watchers: Vec<Watcher> = [1, 2].iter().map(|p| Watcher::open(&nodes[p])).collect();
+    for (at, watcher) in watchers.iter_mut().enumerate() {
+        pads[at].emit(EventType::KEY.0, FIRST_KEY, 1);
+        if !watcher.sees_press(&mut daemon, FIRST_KEY, 3.0) {
+            wrong.push(format!("player {}'s presses stopped", at + 1));
+        }
+        pads[at].emit(EventType::KEY.0, FIRST_KEY, 0);
+    }
+    for (at, mut clone) in clones.into_iter().enumerate() {
+        if matches!(clone.fetch_events(), Err(e) if e.kind() != std::io::ErrorKind::WouldBlock) {
+            wrong.push(format!("player {}'s clone was destroyed", at + 1));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "when player 3 left:\n{}",
+        wrong.join("\n")
+    );
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&root);
+}
