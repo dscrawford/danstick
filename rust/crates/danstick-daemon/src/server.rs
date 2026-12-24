@@ -2317,6 +2317,7 @@ impl Server {
         nodes.retain(|node| !own.contains(node));
         let present: Vec<Pad> = if self.seating_gate.due(nodes, now()) || scan.scanned() {
             let found = scan.seatable();
+            self.tick_laps.lap("seating_discover");
             // A failed enumeration is not everybody unplugging; acting on it would drop holds.
             if scan.failed() {
                 return;
@@ -2358,6 +2359,7 @@ impl Server {
             return;
         }
         let claimed = self.seating.tick(now());
+        self.lap("seating_read");
         // Named and seated before broadcasting, so simultaneous holds are told apart by pad.
         let seats =
             danstick_core::announce::next_players(&self.taken_seats(), claimed.progress.len());
@@ -2761,37 +2763,36 @@ impl Server {
     }
 
     fn tick(&mut self) {
-        let mut laps = Laps::default();
+        self.tick_laps = Laps::default();
         self.flush_all();
         for fd in self.clients.keys().copied().collect::<Vec<_>>() {
             self.on_client_read(fd);
         }
-        laps.lap("clients");
+        self.lap("clients");
         let mut scan = Scan::default();
         self.poll_controller_changes(&mut scan);
-        laps.lap("controller_changes");
+        self.lap("controller_changes");
         self.poll_new_controllers(&mut scan);
-        laps.lap("new_controllers");
+        self.lap("new_controllers");
         self.sync_republish_pause();
         self.reap_dead_pads();
         if let Some(republisher) = self.republisher.as_mut() {
             republisher.flush_debounce();
         }
         self.publish_motion();
-        laps.lap("republisher");
+        self.lap("republisher");
         self.republish_if_stale();
-        laps.lap("stale");
+        self.lap("stale");
         self.refresh_seating(&mut scan);
-        laps.lap("refresh_seating");
+        self.lap("refresh_seating");
         self.tick_seating();
-        laps.lap("seating");
+        self.lap("seating");
         self.hold_siblings();
-        laps.lap("siblings");
+        self.lap("siblings");
         self.tick_keyboard_hold();
-        laps.lap("keyboard_hold");
+        self.lap("keyboard_hold");
         self.upgrade_guessed_mappings();
-        laps.lap("guessed_mappings");
-        self.tick_laps = laps;
+        self.lap("guessed_mappings");
 
         let clock = now();
         self.tick_mapping(clock);
@@ -2884,6 +2885,11 @@ impl Server {
             self.broadcast(&state);
         }
         self.tick_confirm(clock);
+    }
+
+    /// Marks the end of one step of this tick, for the slow-step log.
+    fn lap(&mut self, name: &'static str) {
+        self.tick_laps.lap(name);
     }
 
     fn tick_confirm(&mut self, clock: f64) {
@@ -4016,13 +4022,16 @@ impl Server {
 
     fn poll_controller_changes(&mut self, scan: &mut Scan) {
         let event_nodes = hotplug::event_nodes();
+        self.lap("attach_nodes");
         let mut nodes = event_nodes.clone();
         nodes.extend(self.triton_live_slots(&event_nodes));
+        self.lap("triton");
         if Some(&nodes) == self.last_attach_nodes.as_ref() {
             return;
         }
         // A claim's own clone is a node; looking at every device for it found nothing but delay.
         let own = self.own_nodes();
+        self.lap("own_nodes");
         let only_ours = self.last_attach_nodes.as_ref().is_some_and(|last| {
             last.symmetric_difference(&nodes)
                 .all(|node| own.contains(node))
@@ -4052,15 +4061,18 @@ impl Server {
             .into_iter()
             .map(|pad| (profiles::signature_of(&pad), pad))
             .collect();
+        self.lap("discover");
         let changes = self.attached.diff(&present.keys().cloned().collect());
         for signature in changes.departed {
             self.announce_departure(&signature);
         }
+        self.lap("departures");
         for signature in changes.arrived {
             if let Some(pad) = present.get(&signature) {
                 self.announce_arrival(pad.clone());
             }
         }
+        self.lap("arrivals");
     }
 
     fn triton_live_slots(&mut self, event_nodes: &BTreeSet<String>) -> BTreeSet<String> {
@@ -4119,12 +4131,14 @@ impl Server {
             return;
         }
         let known = siblings::scan(&pads);
+        self.tick_laps.lap("siblings_scan");
         let wanted: BTreeSet<PathBuf> = pads
             .iter()
             .flat_map(|pad| siblings::of(pad, &known))
             .chain(key.2.iter().cloned())
             .collect();
         self.held.sync(&wanted);
+        self.lap("siblings_hold");
         // The desk's keyboards are read, not held, only while a hold could seat one.
         if listening {
             self.deskkeys.refresh(&wanted);
