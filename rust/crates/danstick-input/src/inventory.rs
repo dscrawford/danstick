@@ -25,7 +25,13 @@ fn written(event: &str) -> Option<SystemTime> {
 /// Every `eventN` in the input class, in syspath order as libudev's enumeration gives.
 pub fn events() -> std::io::Result<Vec<udev::Device>> {
     let mut present: Vec<(PathBuf, Option<SystemTime>)> = Vec::new();
-    for entry in std::fs::read_dir(CLASS)?.flatten() {
+    let entries = match std::fs::read_dir(CLASS) {
+        Ok(entries) => entries,
+        // No input class at all (a build sandbox) is a machine with no nodes, as udev said.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if !name.starts_with("event") {
