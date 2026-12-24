@@ -75,13 +75,7 @@ pub fn scan(pads: &[&Pad]) -> Vec<Node> {
     if pads.is_empty() {
         return Vec::new();
     }
-    let Ok(mut enumerator) = udev::Enumerator::new() else {
-        return Vec::new();
-    };
-    if enumerator.match_subsystem("input").is_err() {
-        return Vec::new();
-    }
-    let Ok(devices) = enumerator.scan_devices() else {
+    let Ok(devices) = crate::inventory::events() else {
         return Vec::new();
     };
     let only = std::env::var(crate::pad::ENV_ONLY).unwrap_or_default();

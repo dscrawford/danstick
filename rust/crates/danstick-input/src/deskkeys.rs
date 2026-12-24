@@ -80,13 +80,7 @@ impl Keyboards {
     /// Find every keyboard with a space bar and read all of them but the ones
     /// `excluded` already owns.
     pub fn refresh(&mut self, excluded: &BTreeSet<PathBuf>) {
-        let Ok(mut enumerator) = udev::Enumerator::new() else {
-            return;
-        };
-        if enumerator.match_subsystem("input").is_err() {
-            return;
-        }
-        let Ok(devices) = enumerator.scan_devices() else {
+        let Ok(devices) = crate::inventory::events() else {
             return;
         };
         let only = std::env::var(crate::pad::ENV_ONLY).unwrap_or_default();
