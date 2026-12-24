@@ -91,6 +91,18 @@ impl Republisher {
         vpad.gone = false;
     }
 
+    /// Let one pad go, with nothing held on its clone; later indices move down by one.
+    pub fn remove(&mut self, index: usize) -> Option<VirtualPad> {
+        if index >= self.pads.len() {
+            return None;
+        }
+        self.release_pad(index);
+        self.held_back.remove(index);
+        let mut vpad = self.pads.remove(index);
+        vpad.release();
+        Some(vpad)
+    }
+
     pub fn add(&mut self, pad: VirtualPad) -> usize {
         self.pads.push(pad);
         self.held_back.push(false);
