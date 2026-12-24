@@ -6423,3 +6423,76 @@ fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
     drop(daemon);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+const GONE_WAITING: PadId = PadId {
+    name: "DANSTICK RSTESTGONE waiting",
+    pid: 0x0f50,
+    only: "RSTESTGONE",
+};
+
+/// A pad seating is listening to that goes is warned about once and listened to no more:
+/// its dead node reads as ready for ever, and every wake of the loop read it again.
+#[test]
+fn a_pad_that_goes_while_seating_listens_is_dropped_at_once() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let _waiting = LiveGuard::new(GONE_WAITING);
+    let root = std::env::temp_dir().join(format!("danstick-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let log = root.join("daemon.log");
+    let mut daemon = Daemon::spawn(
+        &root,
+        GONE_WAITING,
+        &[],
+        &[("DANSTICK_SLOTS", "fixed")],
+        Some(&log),
+    );
+    daemon
+        .wait_for("state", |e| standing(e).len() == 4, 8.0)
+        .expect("four slots never stood");
+    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 4, "hold": 1.0}));
+    let mut pad = TestPad::new(GONE_WAITING);
+    let node = pad.event();
+    let listening = |text: &str| -> Option<String> {
+        text.lines()
+            .rfind(|line| line.contains("seating: listening on"))
+            .map(str::to_owned)
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        daemon.pump(0.2);
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if listening(&text).is_some_and(|line| line.contains(&node)) {
+            break;
+        }
+    }
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        listening(&text).is_some_and(|line| line.contains(&node)),
+        "seating never listened to {node}"
+    );
+
+    drop(pad);
+    daemon.pump(1.5);
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    let warnings = text
+        .lines()
+        .filter(|line| line.contains("seating: reading pad"))
+        .count();
+    let last = listening(&text).unwrap_or_default();
+    eprintln!("GONE {node}: {warnings} warning(s); last {last}");
+    assert!(
+        warnings <= 1,
+        "seating read the gone pad {warnings} times, warning each time"
+    );
+    assert!(
+        !last.contains(&node),
+        "seating still listens to the gone pad: {last}"
+    );
+
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&root);
+}

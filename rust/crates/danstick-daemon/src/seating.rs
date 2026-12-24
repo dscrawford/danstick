@@ -306,16 +306,18 @@ impl Seating {
         }
     }
 
-    pub fn read(&mut self, index: usize, now: f64) {
+    /// Reads one watched pad; false once its device is gone, which no further read will change.
+    pub fn read(&mut self, index: usize, now: f64) -> bool {
         let Some(source) = self.sources.get_mut(index) else {
-            return;
+            return true;
         };
         self.buffer.clear();
         if let Err(error) = source.fetch_events(&mut self.buffer) {
-            if error.kind() != std::io::ErrorKind::WouldBlock {
-                warn!("seating: reading pad {index}: {error}");
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                return true;
             }
-            return;
+            warn!("seating: reading pad {index}: {error}");
+            return error.raw_os_error() != Some(rustix::io::Errno::NODEV.raw_os_error());
         }
         let steam = self.pads.get(index).is_some_and(pad::is_steam_virtual);
         let knocks = self
@@ -336,6 +338,7 @@ impl Seating {
             }
             self.assigner.feed(index, kind, code, value, at);
         }
+        true
     }
 
     pub fn tick(&mut self, now: f64) -> Claimed {
