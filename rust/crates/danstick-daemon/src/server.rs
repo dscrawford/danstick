@@ -4327,7 +4327,9 @@ impl Server {
             self.rebuild_for_attach(player, &pad);
             return;
         }
-        if !publish::has_mapping(&pad) {
+        let mapped = publish::has_mapping(&pad);
+        self.lap("arrival_mapping");
+        if !mapped {
             info!(
                 "{} attached with no stored mapping; not binding it",
                 clean(&pad.name)
@@ -4459,7 +4461,9 @@ impl Server {
                 ),
             }
         };
+        self.tick_laps.lap("event_live");
         let subject = attach(player, pad);
+        self.tick_laps.lap("event_subject");
         let roster: Vec<announce::Attached> = self
             .slots_assigned
             .iter()
@@ -4470,6 +4474,7 @@ impl Server {
             })
             .map(|slot| attach(slot.player, &slot.pad))
             .collect();
+        self.tick_laps.lap("event_roster");
         announce::controller_event(
             action,
             &subject,
