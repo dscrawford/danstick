@@ -9,6 +9,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use danstick_core::announce;
 use danstick_core::capture::{self, Chooser, MappingRun, Outcome};
@@ -178,6 +179,8 @@ pub struct Server {
     triton_checked_for: Option<BTreeSet<String>>,
     last_stale_check: f64,
     tick_failures: u64,
+    /// The last tick's steps and what each took, for the slow-step log.
+    tick_laps: Laps,
     /// The keyboard's seat: no device, no clone, bound in every emulator by name.
     keyboard_seat: Option<u32>,
     /// The pid this daemon ends with; None outlives everything, as before.
@@ -251,6 +254,48 @@ enum ToWrite {
     /// A join: everybody else's derivations still stand.
     Reusing,
     Nothing,
+}
+
+/// A loop step this long is logged: a seated pad's press waits behind it.
+const SLOW_STEP: Duration = Duration::from_millis(20);
+
+/// How long each step of a tick took.
+#[derive(Debug)]
+struct Laps {
+    last: Instant,
+    laps: Vec<(&'static str, Duration)>,
+}
+
+impl Default for Laps {
+    fn default() -> Laps {
+        Laps {
+            last: Instant::now(),
+            laps: Vec::new(),
+        }
+    }
+}
+
+impl Laps {
+    fn lap(&mut self, name: &'static str) {
+        let now = Instant::now();
+        self.laps.push((name, now - self.last));
+        self.last = now;
+    }
+
+    /// The steps that took a few milliseconds or more.
+    fn slow(&self) -> String {
+        let named: Vec<String> = self
+            .laps
+            .iter()
+            .filter(|(_, took)| *took >= Duration::from_millis(3))
+            .map(|(name, took)| format!("{name} {} ms", took.as_millis()))
+            .collect();
+        if named.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", named.join(", "))
+        }
+    }
 }
 
 #[derive(Default)]
@@ -409,6 +454,7 @@ impl Server {
             triton_checked_for: None,
             last_stale_check: 0.0,
             tick_failures: 0,
+            tick_laps: Laps::default(),
             keyboard_seat: None,
             follow: None,
             last_follow_check: 0.0,
@@ -592,6 +638,7 @@ impl Server {
             };
             let items: Vec<Watched> = ready.iter().collect();
             for what in items {
+                let started = Instant::now();
                 match what {
                     Watched::Listener => self.on_accept(),
                     Watched::Client(fd) => self.on_client_read(fd),
@@ -610,6 +657,18 @@ impl Server {
                         self.reactor.take_tick();
                         self.guarded_tick();
                     }
+                }
+                let took = started.elapsed();
+                if took >= SLOW_STEP {
+                    let laps = if what == Watched::Tick {
+                        self.tick_laps.slow()
+                    } else {
+                        String::new()
+                    };
+                    info!(
+                        "slow step: {what:?} held the loop {} ms{laps}",
+                        took.as_millis()
+                    );
                 }
             }
         }
@@ -2702,25 +2761,37 @@ impl Server {
     }
 
     fn tick(&mut self) {
+        let mut laps = Laps::default();
         self.flush_all();
         for fd in self.clients.keys().copied().collect::<Vec<_>>() {
             self.on_client_read(fd);
         }
+        laps.lap("clients");
         let mut scan = Scan::default();
         self.poll_controller_changes(&mut scan);
+        laps.lap("controller_changes");
         self.poll_new_controllers(&mut scan);
+        laps.lap("new_controllers");
         self.sync_republish_pause();
         self.reap_dead_pads();
         if let Some(republisher) = self.republisher.as_mut() {
             republisher.flush_debounce();
         }
         self.publish_motion();
+        laps.lap("republisher");
         self.republish_if_stale();
+        laps.lap("stale");
         self.refresh_seating(&mut scan);
+        laps.lap("refresh_seating");
         self.tick_seating();
+        laps.lap("seating");
         self.hold_siblings();
+        laps.lap("siblings");
         self.tick_keyboard_hold();
+        laps.lap("keyboard_hold");
         self.upgrade_guessed_mappings();
+        laps.lap("guessed_mappings");
+        self.tick_laps = laps;
 
         let clock = now();
         self.tick_mapping(clock);

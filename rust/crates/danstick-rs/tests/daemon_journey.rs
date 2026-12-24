@@ -6181,17 +6181,15 @@ fn a_join_opens_no_other_device_and_keeps_player_one_prompt() {
     let root = std::env::temp_dir().join(format!("danstick-stranger-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("mkdir");
+    // Something on a runner opens every node now and then; only arrivals mid-join are watched.
     let mut watch = OpenWatch::new();
-    let mut strangers = Vec::new();
-    for (name, mouse) in [
+    let mut strangers: Vec<VirtualDevice> = [
         ("DANSTICK RSTESTSTRANGER desk mouse", true),
         ("DANSTICK RSTESTSTRANGER desk keys", false),
-    ] {
-        let (device, node) = stranger(name, mouse);
-        watch.watch(&node);
-        strangers.push(device);
-    }
-    let _ = watch.opened();
+    ]
+    .into_iter()
+    .map(|(name, mouse)| stranger(name, mouse).0)
+    .collect();
 
     let mut one = TestPad::new(STRANGER_FIRST);
     let mut two = TestPad::new(STRANGER_SECOND);
@@ -6212,21 +6210,31 @@ fn a_join_opens_no_other_device_and_keeps_player_one_prompt() {
     daemon.pump(0.3);
     two.emit(EventType::KEY.0, FIRST_KEY, 1);
     let start = Instant::now();
-    let mut delays: Vec<f64> = Vec::new();
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs_f64())
+        .unwrap_or_default();
+    let mut delays: Vec<(f64, f64)> = Vec::new();
     let mut lost = 0usize;
     let mut value = 0;
     while start.elapsed() < Duration::from_secs_f64(3.0) {
         // A device arriving mid-hold, as Sunshine's pad does when a stream starts.
         if strangers.len() == 2 && start.elapsed() > Duration::from_millis(500) {
-            let (device, node) = stranger("DANSTICK RSTESTSTRANGER late mouse", true);
-            watch.watch(&node);
-            strangers.push(device);
+            for (name, mouse) in [
+                ("DANSTICK RSTESTSTRANGER late mouse", true),
+                ("DANSTICK RSTESTSTRANGER late keys", false),
+            ] {
+                let (device, node) = stranger(name, mouse);
+                watch.watch(&node);
+                strangers.push(device);
+            }
         }
         value = 1 - value;
         let wrote = Instant::now();
         one.emit(EventType::KEY.0, FIRST_KEY, value);
         if clone_reports(&mut clone, FIRST_KEY, value, 1.0) {
-            delays.push(wrote.elapsed().as_secs_f64() * 1000.0);
+            let at = wrote.duration_since(start).as_secs_f64();
+            delays.push((wrote.elapsed().as_secs_f64() * 1000.0, at));
         } else {
             lost += 1;
         }
@@ -6240,19 +6248,26 @@ fn a_join_opens_no_other_device_and_keeps_player_one_prompt() {
     daemon.pump(1.0);
     let opened = watch.opened();
 
-    delays.sort_by(f64::total_cmp);
+    delays.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let ms: Vec<f64> = delays.iter().map(|d| d.0).collect();
+    let slowest: Vec<String> = delays
+        .iter()
+        .rev()
+        .take(5)
+        .map(|(ms, at)| format!("{ms:.1}ms@{at:.2}s"))
+        .collect();
     eprintln!(
-        "STRANGER presses n={} p50={:.2} max={:.2} lost={lost} opened={opened:?}",
-        delays.len(),
-        percentile(&delays, 0.5),
-        delays.last().copied().unwrap_or(f64::NAN),
+        "STRANGER from unix {wall:.3}: presses n={} p50={:.2} p95={:.2} slowest={slowest:?} lost={lost} opened={opened:?}",
+        ms.len(),
+        percentile(&ms, 0.5),
+        percentile(&ms, 0.95),
     );
     assert!(claimed, "player two never took a seat");
     assert_eq!(
         lost, 0,
         "player one's presses were lost while player two joined"
     );
-    let worst = delays.last().copied().unwrap_or(0.0);
+    let worst = ms.last().copied().unwrap_or(0.0);
     assert!(
         worst <= PROMPT_MS,
         "a press of player one's took {worst:.1} ms while player two joined"
