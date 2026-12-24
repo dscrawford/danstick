@@ -473,6 +473,8 @@ pub struct VirtualPad {
     pub translator: Option<xbox::Translator>,
     /// Under the other identities: controls with a second input, unioned onto the first.
     pub twins: Option<Twins>,
+    /// The clone's `eventN`, once udev has made it: it is the clone's for as long as it lives.
+    node: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -635,6 +637,7 @@ pub fn create_on(
         forwarded_any: false,
         translator,
         twins,
+        node: None,
     };
     vpad.seed_calibrated_axes();
 
@@ -824,7 +827,10 @@ fn assemble(
 
 impl VirtualPad {
     pub fn node(&mut self) -> Option<String> {
-        node_of(&mut self.clone)
+        if self.node.is_none() {
+            self.node = node_of(&mut self.clone);
+        }
+        self.node.clone()
     }
 
     /// Give up the pad and keep the clone, for a slot that outlives its player.

@@ -6352,6 +6352,7 @@ fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
     let start = Instant::now();
     let mut delays: Vec<(f64, f64)> = Vec::new();
     let mut lost = 0usize;
+    let mut lost_at: Vec<String> = Vec::new();
     let mut value = 0;
     while start.elapsed() < Duration::from_secs_f64(8.0) {
         value = 1 - value;
@@ -6362,6 +6363,7 @@ fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
             delays.push((wrote.elapsed().as_secs_f64() * 1000.0, at));
         } else {
             lost += 1;
+            lost_at.push(format!("{:.2}s", wrote.duration_since(start).as_secs_f64()));
         }
         daemon.pump(0.0);
         std::thread::sleep(Duration::from_millis(15));
@@ -6382,14 +6384,14 @@ fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
         .take(5)
         .map(|(ms, at)| format!("{ms:.1}ms@{at:.2}s"))
         .collect();
-    let slow_steps: Vec<String> = std::fs::read_to_string(&log)
-        .unwrap_or_default()
+    let logged = std::fs::read_to_string(&log).unwrap_or_default();
+    let slow_steps: Vec<String> = logged
         .lines()
         .filter(|line| line.contains("slow step"))
         .map(str::to_owned)
         .collect();
     eprintln!(
-        "CHURN rounds={rounds}: presses n={} p50={:.2} p95={:.2} slowest={slowest:?} lost={lost}\nCHURN slow steps:\n{}",
+        "CHURN rounds={rounds}: presses n={} p50={:.2} p95={:.2} slowest={slowest:?} lost={lost} lost_at={lost_at:?}\nCHURN slow steps:\n{}",
         ms.len(),
         percentile(&ms, 0.5),
         percentile(&ms, 0.95),
@@ -6399,6 +6401,14 @@ fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
         rounds >= 3,
         "the other pads came and went only {rounds} times"
     );
+    if lost > 0 || !seated_guest {
+        let said: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains(" INFO ") || line.contains(" WARN "))
+            .filter(|line| !line.contains("slow step"))
+            .collect();
+        eprintln!("CHURN daemon said:\n{}", said.join("\n"));
+    }
     assert!(seated_guest, "the pad that came and went never took a seat");
     assert_eq!(
         lost, 0,

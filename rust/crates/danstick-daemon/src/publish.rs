@@ -1,6 +1,7 @@
 //! Everything written to disk when the roster changes.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use danstick_core::binding::Binding;
 use danstick_core::emit::{self, Identity};
@@ -49,20 +50,48 @@ pub fn xbox_facts() -> PadFacts {
     }
 }
 
+thread_local! {
+    /// By node and sysfs device: a device's controls are fixed, and a reused node is a new device.
+    static FACTS: std::cell::RefCell<BTreeMap<(PathBuf, PathBuf), PadFacts>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// A pad's controls, read by opening it the first time only: an open can take milliseconds.
 pub fn pad_facts(pad: &Pad) -> PadFacts {
+    // A pad known only by its node may not be the device that node is now.
+    if pad.syspath.as_os_str().is_empty() {
+        return read_pad_facts(pad).unwrap_or_default();
+    }
+    let key = (pad.path.clone(), pad.syspath.clone());
+    if let Some(known) = FACTS.with_borrow(|facts| facts.get(&key).cloned()) {
+        return known;
+    }
+    let read = read_pad_facts(pad);
+    if let Some(read) = &read {
+        FACTS.with_borrow_mut(|facts| {
+            if facts.len() >= 64 {
+                facts.retain(|(_, syspath), _| syspath.exists());
+            }
+            facts.insert(key, read.clone());
+        });
+    }
+    read.unwrap_or_default()
+}
+
+fn read_pad_facts(pad: &Pad) -> Option<PadFacts> {
     match clone::open_source(pad, false) {
         Ok(source) => {
             let (keys, axes) = source.capabilities();
-            PadFacts {
+            Some(PadFacts {
                 keys,
                 axes,
                 spans: source.axis_spans(),
                 physical_guid: source.physical_guid(),
-            }
+            })
         }
         Err(error) => {
             warn!("{}: could not read its capabilities ({error})", pad.name);
-            PadFacts::default()
+            None
         }
     }
 }

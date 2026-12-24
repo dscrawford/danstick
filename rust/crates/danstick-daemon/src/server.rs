@@ -2445,13 +2445,17 @@ impl Server {
             // The seat first; `state` doesn't depend on the emulators' files, `controller` does.
             let state = self.state_event();
             self.broadcast(&state);
+            self.forward_ready_presses();
             self.write_after_join(write);
             self.save_assignments();
+            self.forward_ready_presses();
             let announced =
                 self.controller_event(danstick_core::announce::ACTION_ADDED, player, &pad, "");
             self.broadcast(&announced);
+            self.forward_ready_presses();
             // No reset: `tick` dropped this hold, and the refresh carries the rest.
             self.refresh_seating(&mut Scan::default());
+            self.forward_ready_presses();
         }
         self.note_twins(claimed.twins);
         for pad in claimed.knocking {
@@ -2768,31 +2772,31 @@ impl Server {
         for fd in self.clients.keys().copied().collect::<Vec<_>>() {
             self.on_client_read(fd);
         }
-        self.lap("clients");
+        self.step_done("clients");
         let mut scan = Scan::default();
         self.poll_controller_changes(&mut scan);
-        self.lap("controller_changes");
+        self.step_done("controller_changes");
         self.poll_new_controllers(&mut scan);
-        self.lap("new_controllers");
+        self.step_done("new_controllers");
         self.sync_republish_pause();
         self.reap_dead_pads();
         if let Some(republisher) = self.republisher.as_mut() {
             republisher.flush_debounce();
         }
         self.publish_motion();
-        self.lap("republisher");
+        self.step_done("republisher");
         self.republish_if_stale();
-        self.lap("stale");
+        self.step_done("stale");
         self.refresh_seating(&mut scan);
-        self.lap("refresh_seating");
+        self.step_done("refresh_seating");
         self.tick_seating();
-        self.lap("seating");
+        self.step_done("seating");
         self.hold_siblings();
-        self.lap("siblings");
+        self.step_done("siblings");
         self.tick_keyboard_hold();
-        self.lap("keyboard_hold");
+        self.step_done("keyboard_hold");
         self.upgrade_guessed_mappings();
-        self.lap("guessed_mappings");
+        self.step_done("guessed_mappings");
 
         let clock = now();
         self.tick_mapping(clock);
@@ -2890,6 +2894,36 @@ impl Server {
     /// Marks the end of one step of this tick, for the slow-step log.
     fn lap(&mut self, name: &'static str) {
         self.tick_laps.lap(name);
+    }
+
+    /// Ends a step of the tick, and forwards what the seated pads sent meanwhile.
+    fn step_done(&mut self, name: &'static str) {
+        self.tick_laps.lap(name);
+        self.forward_ready_presses();
+    }
+
+    /// Forwards every seated pad that has input waiting, leaving all else for the loop.
+    ///
+    /// Called between the tick's steps: a device change's work (announcing a pad, seating
+    /// it, holding its siblings) is tens of milliseconds, and a press must not wait it out.
+    fn forward_ready_presses(&mut self) {
+        let Ok(ready) = self.reactor.ready_now() else {
+            return;
+        };
+        let sources: Vec<usize> = ready
+            .iter()
+            .filter_map(|what| match what {
+                Watched::Source(index) => Some(index),
+                _ => None,
+            })
+            .collect();
+        for index in sources {
+            // A pad steering a menu waits for the loop: what it does may end this tick's plans.
+            if self.focus_index() == Some(index) || self.modal_open_on(index) {
+                continue;
+            }
+            self.on_source_read(index);
+        }
     }
 
     fn tick_confirm(&mut self, clock: f64) {
@@ -4065,11 +4099,13 @@ impl Server {
         let changes = self.attached.diff(&present.keys().cloned().collect());
         for signature in changes.departed {
             self.announce_departure(&signature);
+            self.forward_ready_presses();
         }
         self.lap("departures");
         for signature in changes.arrived {
             if let Some(pad) = present.get(&signature) {
                 self.announce_arrival(pad.clone());
+                self.forward_ready_presses();
             }
         }
         self.lap("arrivals");
@@ -4327,9 +4363,7 @@ impl Server {
             self.rebuild_for_attach(player, &pad);
             return;
         }
-        let mapped = publish::has_mapping(&pad);
-        self.lap("arrival_mapping");
-        if !mapped {
+        if !publish::has_mapping(&pad) {
             info!(
                 "{} attached with no stored mapping; not binding it",
                 clean(&pad.name)
@@ -4430,19 +4464,7 @@ impl Server {
                 .map(|(_, identity)| *identity)
                 .unwrap_or_else(|| publish::identity_of(pad, player, self.mode));
             let name = emit::virtual_name(player);
-            let diag = Instant::now();
             let facts = publish::pad_facts(pad);
-            info!(
-                "slow step part: pad_facts {:.1} ms",
-                diag.elapsed().as_secs_f64() * 1000.0
-            );
-            let diag = Instant::now();
-            let sdl_mapping =
-                publish::stored_sdl_line(player, pad, identity, &facts, &console, &game);
-            info!(
-                "slow step part: sdl_line {:.1} ms",
-                diag.elapsed().as_secs_f64() * 1000.0
-            );
             announce::Attached {
                 player,
                 controller: announce::Controller {
@@ -4468,12 +4490,12 @@ impl Server {
                     identity_mode: self.mode.as_str().to_owned(),
                     name: name.clone(),
                 }),
-                sdl_mapping,
+                sdl_mapping: publish::stored_sdl_line(
+                    player, pad, identity, &facts, &console, &game,
+                ),
             }
         };
-        self.tick_laps.lap("event_live");
         let subject = attach(player, pad);
-        self.tick_laps.lap("event_subject");
         let roster: Vec<announce::Attached> = self
             .slots_assigned
             .iter()
@@ -4484,7 +4506,6 @@ impl Server {
             })
             .map(|slot| attach(slot.player, &slot.pad))
             .collect();
-        self.tick_laps.lap("event_roster");
         announce::controller_event(
             action,
             &subject,
