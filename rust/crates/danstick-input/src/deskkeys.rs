@@ -10,6 +10,27 @@ use log::{debug, info, warn};
 /// and an fd each would surface as the daemon failing somewhere unrelated.
 const MAX_KEYBOARDS: usize = 32;
 
+/// Whether a node has the seating key, from sysfs before opening it (which wakes a USB device).
+fn has_seat_key(path: &Path) -> bool {
+    let from_sysfs = path.file_name().and_then(|name| {
+        let raw = std::fs::read_to_string(
+            Path::new("/sys/class/input")
+                .join(name)
+                .join("device/capabilities/key"),
+        )
+        .ok()?;
+        danstick_core::capability::Mask::parse(&raw)
+    });
+    match from_sysfs {
+        Some(keys) => keys.bit(danstick_core::keyboard::SEAT_KEY.into()),
+        None => evdev::Device::open(path).is_ok_and(|device| {
+            device.supported_keys().is_some_and(|keys| {
+                keys.contains(evdev::KeyCode::new(danstick_core::keyboard::SEAT_KEY))
+            })
+        }),
+    }
+}
+
 /// Every keyboard with a space bar except the ones `excluded` already owns.
 fn wanted(nodes: &[PathBuf], excluded: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
     let all: BTreeSet<PathBuf> = nodes
@@ -59,13 +80,7 @@ impl Keyboards {
     /// Find every keyboard with a space bar and read all of them but the ones
     /// `excluded` already owns.
     pub fn refresh(&mut self, excluded: &BTreeSet<PathBuf>) {
-        let Ok(mut enumerator) = udev::Enumerator::new() else {
-            return;
-        };
-        if enumerator.match_subsystem("input").is_err() {
-            return;
-        }
-        let Ok(devices) = enumerator.scan_devices() else {
+        let Ok(devices) = crate::inventory::events() else {
             return;
         };
         let only = std::env::var(crate::pad::ENV_ONLY).unwrap_or_default();
@@ -97,11 +112,7 @@ impl Keyboards {
             let has_space = match self.probed.get(&path) {
                 Some(known) => *known,
                 None => {
-                    let answer = evdev::Device::open(&path).is_ok_and(|device| {
-                        device.supported_keys().is_some_and(|keys| {
-                            keys.contains(evdev::KeyCode::new(danstick_core::keyboard::SEAT_KEY))
-                        })
-                    });
+                    let answer = has_seat_key(&path);
                     self.probed.insert(path.clone(), answer);
                     answer
                 }

@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use evdev::{KeyCode, RelativeAxisCode};
 use log::{debug, info, warn};
 
+use danstick_core::capability::Mask;
+
 use crate::pad::Pad;
 
 pub const VALVE_VID: u16 = 0x28de;
@@ -36,15 +38,44 @@ pub fn of(pad: &Pad, nodes: &[Node]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Every keyboard and mouse node on the machine, by opening each to ask what it does.
-pub fn scan() -> Vec<Node> {
-    let Ok(mut enumerator) = udev::Enumerator::new() else {
-        return Vec::new();
-    };
-    if enumerator.match_subsystem("input").is_err() {
+/// Whether a node with this `uniq` and vendor could belong to one of `pads`.
+pub fn could_be_sibling(pads: &[&Pad], uniq: &str, vid: u16) -> bool {
+    pads.iter().any(|pad| {
+        (!pad.uniq.is_empty() && uniq == pad.uniq) || (pad.vid == VALVE_VID && vid == VALVE_VID)
+    })
+}
+
+/// What a node does, from its sysfs bitmaps: (keyboard, mouse), or None if unreadable.
+fn sysfs_kind(path: &Path) -> Option<(bool, bool)> {
+    let caps = Path::new("/sys/class/input")
+        .join(path.file_name()?)
+        .join("device/capabilities");
+    let read = |leaf: &str| Mask::parse(&std::fs::read_to_string(caps.join(leaf)).ok()?);
+    let keys = read("key")?;
+    let rel = read("rel")?;
+    let keyboard = keys.bit(KeyCode::KEY_A.0.into()) && keys.bit(KeyCode::KEY_ENTER.0.into());
+    let mouse = rel.bit(RelativeAxisCode::REL_X.0.into()) || keys.bit(KeyCode::BTN_LEFT.0.into());
+    Some((keyboard, mouse))
+}
+
+fn opened_kind(path: &Path) -> Option<(bool, bool)> {
+    let opened = evdev::Device::open(path).ok()?;
+    let keys = opened.supported_keys();
+    let keyboard =
+        keys.is_some_and(|keys| keys.contains(KeyCode::KEY_A) && keys.contains(KeyCode::KEY_ENTER));
+    let mouse = opened
+        .supported_relative_axes()
+        .is_some_and(|axes| axes.contains(RelativeAxisCode::REL_X))
+        || keys.is_some_and(|keys| keys.contains(KeyCode::BTN_LEFT));
+    Some((keyboard, mouse))
+}
+
+/// The keyboard and mouse nodes that could be `pads`' own, opening none of the rest.
+pub fn scan(pads: &[&Pad]) -> Vec<Node> {
+    if pads.is_empty() {
         return Vec::new();
     }
-    let Ok(devices) = enumerator.scan_devices() else {
+    let Ok(devices) = crate::inventory::events() else {
         return Vec::new();
     };
     let only = std::env::var(crate::pad::ENV_ONLY).unwrap_or_default();
@@ -62,26 +93,23 @@ pub fn scan() -> Vec<Node> {
         if !only.is_empty() && !name.contains(&only) {
             continue;
         }
-        let Ok(opened) = evdev::Device::open(&path) else {
+        let uniq = crate::pad::attribute(owner, "uniq").unwrap_or_default();
+        let vid = crate::pad::hex_attribute(owner, "id/vendor");
+        // Opening a USB device wakes it, on the loop that forwards every seated pad.
+        if !could_be_sibling(pads, &uniq, vid) {
+            continue;
+        }
+        let Some((keyboard, mouse)) = sysfs_kind(&path).or_else(|| opened_kind(&path)) else {
             continue;
         };
-        let keyboard = opened
-            .supported_keys()
-            .is_some_and(|keys| keys.contains(KeyCode::KEY_A) && keys.contains(KeyCode::KEY_ENTER));
-        let mouse = opened
-            .supported_relative_axes()
-            .is_some_and(|axes| axes.contains(RelativeAxisCode::REL_X))
-            || opened
-                .supported_keys()
-                .is_some_and(|keys| keys.contains(KeyCode::BTN_LEFT));
         if !keyboard && !mouse {
             continue;
         }
         out.push(Node {
             path,
             name,
-            uniq: crate::pad::attribute(owner, "uniq").unwrap_or_default(),
-            vid: crate::pad::hex_attribute(owner, "id/vendor"),
+            uniq,
+            vid,
             keyboard,
             mouse,
         });
@@ -283,6 +311,27 @@ mod tests {
             false,
         )];
         assert!(of(&usb, &nodes).is_empty(), "an empty uniq matches nothing");
+    }
+
+    #[test]
+    fn a_desks_keyboard_is_no_pads_and_is_never_looked_at() {
+        let xbox = pad(
+            "/dev/input/event258",
+            "Xbox Wireless Controller",
+            "0c:35:26:75:f6:2b",
+            0x045e,
+        );
+        let deck = pad("/dev/input/event259", "Steam Deck", "", VALVE_VID);
+        assert!(could_be_sibling(&[&xbox], "0c:35:26:75:f6:2b", 0x045e));
+        assert!(could_be_sibling(&[&deck], "", VALVE_VID));
+        assert!(
+            !could_be_sibling(&[&xbox, &deck], "", 0x046d),
+            "a USB keyboard with no uniq"
+        );
+        assert!(
+            !could_be_sibling(&[], "0c:35:26:75:f6:2b", VALVE_VID),
+            "nobody seated"
+        );
     }
 
     #[test]

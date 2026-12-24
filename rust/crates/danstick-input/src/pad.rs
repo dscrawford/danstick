@@ -235,13 +235,10 @@ pub fn discover(filter: Filter) -> std::io::Result<Vec<Pad>> {
 
 /// [`discover`], keeping what was dropped so a caller can say so.
 pub fn discover_all(filter: Filter) -> std::io::Result<Discovery> {
-    let mut enumerator = udev::Enumerator::new()?;
-    enumerator.match_subsystem("input")?;
-
     let mut accelerometers: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut pads: Vec<Pad> = Vec::new();
     let mut wrappable_clones = 0;
-    for device in enumerator.scan_devices()? {
+    for device in crate::inventory::events()? {
         let Some(devnode) = device.devnode().map(Path::to_path_buf) else {
             continue;
         };

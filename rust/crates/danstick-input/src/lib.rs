@@ -7,6 +7,7 @@ pub mod deck;
 pub mod deskkeys;
 pub mod emulators;
 pub mod fakepad;
+pub mod inventory;
 pub mod isolate;
 pub mod lizard;
 pub mod motion;
