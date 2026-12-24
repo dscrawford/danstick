@@ -35,10 +35,14 @@ pub fn still_there(pad: &Pad) -> bool {
             .map(|text| text.trim().to_owned())
     };
     let hex = |leaf: &str| read(leaf).and_then(|text| u16::from_str_radix(&text, 16).ok());
-    match (read("name"), hex("id/vendor"), hex("id/product")) {
+    let same = match (read("name"), hex("id/vendor"), hex("id/product")) {
         (Some(name), Some(vid), Some(pid)) => is_same_controller(pad, &name, vid, pid),
         _ => false,
-    }
+    };
+    // A pad of the same model, or the same pad replugged, can come back on the same node.
+    same && (pad.syspath.as_os_str().is_empty()
+        || std::fs::canonicalize(Path::new("/sys/class/input").join(event))
+            .is_ok_and(|now| now == pad.syspath))
 }
 
 /// The pad `wanted` came back as: by signature, skipping nodes `taken` by other

@@ -2902,10 +2902,7 @@ impl Server {
         self.forward_ready_presses();
     }
 
-    /// Forwards every seated pad that has input waiting, leaving all else for the loop.
-    ///
-    /// Called between the tick's steps: a device change's work (announcing a pad, seating
-    /// it, holding its siblings) is tens of milliseconds, and a press must not wait it out.
+    /// Forwards every seated pad with input waiting, so a press never waits out a device change.
     fn forward_ready_presses(&mut self) {
         let Ok(ready) = self.reactor.ready_now() else {
             return;
