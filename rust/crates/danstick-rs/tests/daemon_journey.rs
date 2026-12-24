@@ -6325,7 +6325,7 @@ fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
     clone.set_nonblocking(true).expect("nonblocking");
     daemon.pump(0.5);
     while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
-    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 4, "hold": 1.0}));
+    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 4, "hold": 0.3}));
     daemon.pump(0.3);
 
     // A pad of the daemon's own kind and one it is not scoped to, each made and dropped in turn.
@@ -6335,9 +6335,11 @@ fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
         std::thread::spawn(move || {
             let mut rounds = 0;
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let guest = TestPad::new(CHURN_GUEST);
+                let mut guest = TestPad::new(CHURN_GUEST);
                 let other = TestPad::with_id("DANSTICK RSTESTELSEWHERE pad", PAD_VID, 0x0f42);
-                std::thread::sleep(Duration::from_millis(150));
+                // Long enough to take a seat, as a stream's pads do, and then gone again.
+                guest.hold(FIRST_KEY, 0.5);
+                std::thread::sleep(Duration::from_millis(100));
                 drop(guest);
                 drop(other);
                 std::thread::sleep(Duration::from_millis(150));
@@ -6351,7 +6353,7 @@ fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
     let mut delays: Vec<(f64, f64)> = Vec::new();
     let mut lost = 0usize;
     let mut value = 0;
-    while start.elapsed() < Duration::from_secs_f64(6.0) {
+    while start.elapsed() < Duration::from_secs_f64(8.0) {
         value = 1 - value;
         let wrote = Instant::now();
         one.emit(EventType::KEY.0, FIRST_KEY, value);
@@ -6366,6 +6368,11 @@ fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let rounds = churn.join().expect("the churn");
+    daemon.pump(0.5);
+    let seated_guest = daemon
+        .events
+        .iter()
+        .any(|e| e["event"] == "claim" && e["name"] == CHURN_GUEST.name);
 
     delays.sort_by(|a, b| a.0.total_cmp(&b.0));
     let ms: Vec<f64> = delays.iter().map(|d| d.0).collect();
@@ -6392,6 +6399,7 @@ fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
         rounds >= 3,
         "the other pads came and went only {rounds} times"
     );
+    assert!(seated_guest, "the pad that came and went never took a seat");
     assert_eq!(
         lost, 0,
         "player one's presses were lost while other pads came and went"
