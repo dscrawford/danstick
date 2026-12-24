@@ -18,6 +18,8 @@ pub struct Seating {
     watched: Vec<f64>,
     /// The pads last asked for, opened or not.
     wanted: Vec<PathBuf>,
+    /// Wanted pads that would not open: when they first and last failed.
+    unopened: Vec<(PathBuf, f64, f64)>,
     assigner: Assigner,
     buffer: Vec<evdev::InputEvent>,
     /// Every press that could be a Steam pad's, or one a Steam pad repeats.
@@ -35,6 +37,13 @@ pub struct Seating {
     /// Watched pads asked for by name (`seat_pad`), seated on the next tick.
     summoned: Vec<PathBuf>,
 }
+
+/// How long a pad that would not open waits to be tried again. udev grants
+/// access to a new node a moment after the kernel makes it, so a first open
+/// can be refused for a pad that is readable soon after.
+pub const REOPEN_AFTER: f64 = 0.5;
+/// How long such a pad is tried for; one never readable is left alone after.
+pub const REOPEN_FOR: f64 = 5.0;
 
 /// What makes a watched pad the same pad across a rebuild.
 type Identity = (PathBuf, u16, u16, String, String, String);
@@ -184,6 +193,7 @@ impl Seating {
         self.sources.clear();
         self.watched.clear();
         self.wanted.clear();
+        self.unopened.clear();
         self.assigner.reset();
         self.echoes.clear();
         self.turned_away.clear();
@@ -207,9 +217,17 @@ impl Seating {
             .collect()
     }
 
-    /// Whether [`refresh`] would change the watched set.
-    pub fn would_change(&self, wanted: &[Pad]) -> bool {
-        self.wanted.len() != wanted.len()
+    /// Whether a pad that would not open is due another try.
+    pub fn reopen_due(&self, now: f64) -> bool {
+        self.unopened
+            .iter()
+            .any(|(_, first, last)| now - last >= REOPEN_AFTER && now - first < REOPEN_FOR)
+    }
+
+    /// Whether [`refresh`] would change the watched set, or retry a pad.
+    pub fn would_change(&self, wanted: &[Pad], now: f64) -> bool {
+        self.reopen_due(now)
+            || self.wanted.len() != wanted.len()
             || self
                 .wanted
                 .iter()
@@ -218,12 +236,13 @@ impl Seating {
     }
 
     pub fn refresh(&mut self, wanted: Vec<Pad>, now: f64) -> bool {
-        if !self.would_change(&wanted) {
+        if !self.would_change(&wanted, now) {
             return false;
         }
         self.wanted = wanted.iter().map(|pad| pad.path.clone()).collect();
         let wanted_paths = &self.wanted;
         self.turned_away.retain(|path| wanted_paths.contains(path));
+        let tried_before = std::mem::take(&mut self.unopened);
         // Pads as watched before the rebuild, so holds can follow to their new index.
         let before: Vec<Identity> = self.pads.iter().map(identity).collect();
         // A pad that stays watched keeps its source, so queued input is not lost.
@@ -249,7 +268,21 @@ impl Seating {
                         (source, now)
                     }
                     Err(error) => {
-                        warn!("seating: {} cannot be watched ({error})", pad.name);
+                        let first = tried_before
+                            .iter()
+                            .find(|(path, ..)| *path == pad.path)
+                            .map(|(_, first, _)| *first);
+                        match first {
+                            Some(_) => {
+                                debug!("seating: {} still cannot be watched ({error})", pad.name)
+                            }
+                            None => warn!(
+                                "seating: {} cannot be watched ({error}); trying again",
+                                pad.name
+                            ),
+                        }
+                        self.unopened
+                            .push((pad.path.clone(), first.unwrap_or(now), now));
                         continue;
                     }
                 },
@@ -470,16 +503,16 @@ mod tests {
         // Nodes no machine has, so nothing opens here or on a build machine.
         let present = [pad("event90001"), pad("event90002")];
         assert!(
-            seating.would_change(&present),
+            seating.would_change(&present, 0.0),
             "an empty seating must open the present pads"
         );
         seating.refresh(present.to_vec(), 0.0);
         assert!(
-            !seating.would_change(&present),
+            !seating.would_change(&present, 0.0),
             "the same set must not churn the watch list every tick"
         );
         assert!(
-            seating.would_change(&present[..1]),
+            seating.would_change(&present[..1], 0.0),
             "a pad leaving is a change"
         );
         assert!(
@@ -489,6 +522,26 @@ mod tests {
         assert!(
             !seating.refresh(present.to_vec(), 0.0),
             "a pad that cannot be opened must not be reopened every tick"
+        );
+    }
+
+    #[test]
+    fn a_pad_that_would_not_open_is_tried_again_for_a_while() {
+        let mut seating = Seating::default();
+        seating.open(4, None, None, None);
+        let present = [pad("event90003")];
+        seating.refresh(present.to_vec(), 100.0);
+        assert!(
+            !seating.would_change(&present, 100.0 + REOPEN_AFTER / 2.0),
+            "tried again before its wait"
+        );
+        assert!(
+            seating.refresh(present.to_vec(), 100.0 + REOPEN_AFTER),
+            "a pad udev has not let us read yet must be tried again"
+        );
+        assert!(
+            !seating.would_change(&present, 100.0 + REOPEN_FOR + REOPEN_AFTER),
+            "a pad that never opens must not be tried for ever"
         );
     }
 

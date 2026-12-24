@@ -2264,7 +2264,7 @@ impl Server {
             }
             self.seating_present = found.clone();
             found
-        } else if seated != self.seating_seated {
+        } else if seated != self.seating_seated || self.seating.reopen_due(now()) {
             self.seating_present.clone()
         } else {
             return;
@@ -2272,7 +2272,7 @@ impl Server {
         self.seating_seated = seated.clone();
         let wanted = self.seating.wanted(&present, &seated);
         // Only touch epoll when the set changes, to avoid unwatch/rewatch churn every tick.
-        if !self.seating.would_change(&wanted) {
+        if !self.seating.would_change(&wanted, now()) {
             return;
         }
         for source in self.seating.sources() {
