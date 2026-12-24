@@ -6076,3 +6076,192 @@ fn a_pad_that_drops_and_returns_drives_only_its_own_seat() {
     drop(stranger);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Two pads and a desk's worth of other devices, for a join that must not touch them.
+const STRANGER_FIRST: PadId = PadId {
+    name: "DANSTICK RSTESTSTRANGER one",
+    pid: 0x0f30,
+    only: "RSTESTSTRANGER",
+};
+const STRANGER_SECOND: PadId = PadId {
+    name: "DANSTICK RSTESTSTRANGER two",
+    pid: 0x0f31,
+    only: "RSTESTSTRANGER",
+};
+
+/// A device that is neither a pad nor any pad's own: a USB mouse, or a keyboard with no space bar.
+fn stranger(name: &str, mouse: bool) -> (VirtualDevice, PathBuf) {
+    let mut keys = AttributeSet::<KeyCode>::new();
+    let builder = VirtualDevice::builder()
+        .expect("uinput")
+        .name(name)
+        .input_id(InputId::new(
+            BusType::BUS_USB,
+            0x046d,
+            if mouse { 0xc077 } else { 0xc31c },
+            1,
+        ));
+    let builder = if mouse {
+        keys.insert(KeyCode::BTN_LEFT);
+        keys.insert(KeyCode::BTN_RIGHT);
+        let mut axes = AttributeSet::<evdev::RelativeAxisCode>::new();
+        axes.insert(evdev::RelativeAxisCode::REL_X);
+        axes.insert(evdev::RelativeAxisCode::REL_Y);
+        builder
+            .with_keys(&keys)
+            .expect("buttons")
+            .with_relative_axes(&axes)
+            .expect("axes")
+    } else {
+        for code in KeyCode::KEY_Q.0..=KeyCode::KEY_M.0 {
+            keys.insert(KeyCode::new(code));
+        }
+        keys.insert(KeyCode::KEY_ENTER);
+        builder.with_keys(&keys).expect("keys")
+    };
+    let mut device = builder.build().expect("a stranger");
+    let node = device
+        .enumerate_dev_nodes_blocking()
+        .expect("its nodes")
+        .filter_map(Result::ok)
+        .find(|path| path.to_string_lossy().contains("/event"))
+        .expect("an event node");
+    std::thread::sleep(Duration::from_millis(500));
+    (device, node)
+}
+
+/// Watches device nodes for anybody opening them.
+struct OpenWatch {
+    fd: rustix::fd::OwnedFd,
+    names: std::collections::BTreeMap<i32, PathBuf>,
+}
+
+impl OpenWatch {
+    fn new() -> OpenWatch {
+        let fd =
+            rustix::fs::inotify::init(rustix::fs::inotify::CreateFlags::NONBLOCK).expect("inotify");
+        OpenWatch {
+            fd,
+            names: Default::default(),
+        }
+    }
+
+    fn watch(&mut self, path: &Path) {
+        let wd =
+            rustix::fs::inotify::add_watch(&self.fd, path, rustix::fs::inotify::WatchFlags::OPEN)
+                .expect("watch");
+        self.names.insert(wd, path.to_path_buf());
+    }
+
+    /// Every node opened since the last look.
+    fn opened(&self) -> Vec<PathBuf> {
+        let mut buffer = [std::mem::MaybeUninit::<u8>::uninit(); 4096];
+        let mut reader = rustix::fs::inotify::Reader::new(&self.fd, &mut buffer);
+        let mut out = Vec::new();
+        while let Ok(event) = reader.next() {
+            if let Some(path) = self.names.get(&event.wd()) {
+                out.push(path.clone());
+            }
+        }
+        out
+    }
+}
+
+/// A join opens no other device on the machine (opening wakes a USB one) and holds
+/// no press of player one's.
+#[test]
+fn a_join_opens_no_other_device_and_keeps_player_one_prompt() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    const PROMPT_MS: f64 = 50.0;
+    let _first = LiveGuard::new(STRANGER_FIRST);
+    let _second = LiveGuard::new(STRANGER_SECOND);
+    let root = std::env::temp_dir().join(format!("danstick-stranger-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let mut watch = OpenWatch::new();
+    let mut strangers = Vec::new();
+    for (name, mouse) in [
+        ("DANSTICK RSTESTSTRANGER desk mouse", true),
+        ("DANSTICK RSTESTSTRANGER desk keys", false),
+    ] {
+        let (device, node) = stranger(name, mouse);
+        watch.watch(&node);
+        strangers.push(device);
+    }
+    let _ = watch.opened();
+
+    let mut one = TestPad::new(STRANGER_FIRST);
+    let mut two = TestPad::new(STRANGER_SECOND);
+    let mut daemon =
+        Daemon::start_with_env(&root, STRANGER_FIRST, &[], &[("DANSTICK_SLOTS", "fixed")]);
+    let before = daemon
+        .wait_for("state", |e| standing(e).len() == 4, 8.0)
+        .expect("four slots never stood");
+    daemon.seat_by_hold_as(&mut one, 1);
+    one.emit(EventType::KEY.0, FIRST_KEY, 0);
+    let mut clone = evdev::Device::open(&standing(&before)[&1]).expect("player 1's clone");
+    clone.set_nonblocking(true).expect("nonblocking");
+    daemon.pump(0.5);
+    while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
+
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 4, "hold": 1.0}));
+    daemon.pump(0.3);
+    two.emit(EventType::KEY.0, FIRST_KEY, 1);
+    let start = Instant::now();
+    let mut delays: Vec<f64> = Vec::new();
+    let mut lost = 0usize;
+    let mut value = 0;
+    while start.elapsed() < Duration::from_secs_f64(3.0) {
+        // A device arriving mid-hold, as Sunshine's pad does when a stream starts.
+        if strangers.len() == 2 && start.elapsed() > Duration::from_millis(500) {
+            let (device, node) = stranger("DANSTICK RSTESTSTRANGER late mouse", true);
+            watch.watch(&node);
+            strangers.push(device);
+        }
+        value = 1 - value;
+        let wrote = Instant::now();
+        one.emit(EventType::KEY.0, FIRST_KEY, value);
+        if clone_reports(&mut clone, FIRST_KEY, value, 1.0) {
+            delays.push(wrote.elapsed().as_secs_f64() * 1000.0);
+        } else {
+            lost += 1;
+        }
+        daemon.pump(0.0);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    two.emit(EventType::KEY.0, FIRST_KEY, 0);
+    let claimed = daemon
+        .wait_for("claim", |e| e["name"] == STRANGER_SECOND.name, 3.0)
+        .is_some();
+    daemon.pump(1.0);
+    let opened = watch.opened();
+
+    delays.sort_by(f64::total_cmp);
+    eprintln!(
+        "STRANGER presses n={} p50={:.2} max={:.2} lost={lost} opened={opened:?}",
+        delays.len(),
+        percentile(&delays, 0.5),
+        delays.last().copied().unwrap_or(f64::NAN),
+    );
+    assert!(claimed, "player two never took a seat");
+    assert_eq!(
+        lost, 0,
+        "player one's presses were lost while player two joined"
+    );
+    let worst = delays.last().copied().unwrap_or(0.0);
+    assert!(
+        worst <= PROMPT_MS,
+        "a press of player one's took {worst:.1} ms while player two joined"
+    );
+    assert!(
+        opened.is_empty(),
+        "the daemon opened devices that are nobody's pad: {opened:?}"
+    );
+
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&root);
+}
