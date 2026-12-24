@@ -4096,7 +4096,7 @@ impl SteamWrap {
         let thread = {
             let (stop, echoed) = (stop.clone(), echoed.clone());
             std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     for (clone, steam) in &mut pairs {
                         let Ok(events) = clone.fetch_events() else {
                             continue;
@@ -6275,6 +6275,149 @@ fn a_join_opens_no_other_device_and_keeps_player_one_prompt() {
     assert!(
         opened.is_empty(),
         "the daemon opened devices that are nobody's pad: {opened:?}"
+    );
+
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+const CHURN_SEATED: PadId = PadId {
+    name: "DANSTICK RSTESTCHURN seated",
+    pid: 0x0f40,
+    only: "RSTESTCHURN",
+};
+const CHURN_GUEST: PadId = PadId {
+    name: "DANSTICK RSTESTCHURN guest",
+    pid: 0x0f41,
+    only: "RSTESTCHURN",
+};
+
+/// A seated pad's presses stay prompt while other pads come and go again and again,
+/// as Sunshine's pads and danstick's own clones do while a stream starts.
+#[test]
+fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    const PROMPT_MS: f64 = 50.0;
+    let _seated = LiveGuard::new(CHURN_SEATED);
+    let _guest = LiveGuard::new(CHURN_GUEST);
+    let root = std::env::temp_dir().join(format!("danstick-churn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let log = root.join("daemon.log");
+
+    let mut one = TestPad::new(CHURN_SEATED);
+    let mut daemon = Daemon::spawn(
+        &root,
+        CHURN_SEATED,
+        &[],
+        &[("DANSTICK_SLOTS", "fixed")],
+        Some(&log),
+    );
+    let before = daemon
+        .wait_for("state", |e| standing(e).len() == 4, 8.0)
+        .expect("four slots never stood");
+    daemon.seat_by_hold_as(&mut one, 1);
+    one.emit(EventType::KEY.0, FIRST_KEY, 0);
+    let mut clone = evdev::Device::open(&standing(&before)[&1]).expect("player 1's clone");
+    clone.set_nonblocking(true).expect("nonblocking");
+    daemon.pump(0.5);
+    while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
+    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 4, "hold": 0.3}));
+    daemon.pump(0.3);
+
+    // A pad of the daemon's own kind and one it is not scoped to, each made and dropped in turn.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let churn = {
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut rounds = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut guest = TestPad::new(CHURN_GUEST);
+                let other = TestPad::with_id("DANSTICK RSTESTELSEWHERE pad", PAD_VID, 0x0f42);
+                // Long enough to take a seat, as a stream's pads do, and then gone again.
+                guest.hold(FIRST_KEY, 0.5);
+                std::thread::sleep(Duration::from_millis(100));
+                drop(guest);
+                drop(other);
+                std::thread::sleep(Duration::from_millis(150));
+                rounds += 1;
+            }
+            rounds
+        })
+    };
+
+    let start = Instant::now();
+    let mut delays: Vec<(f64, f64)> = Vec::new();
+    let mut lost = 0usize;
+    let mut lost_at: Vec<String> = Vec::new();
+    let mut value = 0;
+    while start.elapsed() < Duration::from_secs_f64(8.0) {
+        value = 1 - value;
+        let wrote = Instant::now();
+        one.emit(EventType::KEY.0, FIRST_KEY, value);
+        if clone_reports(&mut clone, FIRST_KEY, value, 1.0) {
+            let at = wrote.duration_since(start).as_secs_f64();
+            delays.push((wrote.elapsed().as_secs_f64() * 1000.0, at));
+        } else {
+            lost += 1;
+            lost_at.push(format!("{:.2}s", wrote.duration_since(start).as_secs_f64()));
+        }
+        daemon.pump(0.0);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let rounds = churn.join().expect("the churn");
+    daemon.pump(0.5);
+    let seated_guest = daemon
+        .events
+        .iter()
+        .any(|e| e["event"] == "claim" && e["name"] == CHURN_GUEST.name);
+
+    delays.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let ms: Vec<f64> = delays.iter().map(|d| d.0).collect();
+    let slowest: Vec<String> = delays
+        .iter()
+        .rev()
+        .take(5)
+        .map(|(ms, at)| format!("{ms:.1}ms@{at:.2}s"))
+        .collect();
+    let logged = std::fs::read_to_string(&log).unwrap_or_default();
+    let slow_steps: Vec<String> = logged
+        .lines()
+        .filter(|line| line.contains("slow step"))
+        .map(str::to_owned)
+        .collect();
+    eprintln!(
+        "CHURN rounds={rounds}: presses n={} p50={:.2} p95={:.2} slowest={slowest:?} lost={lost} lost_at={lost_at:?}\nCHURN slow steps:\n{}",
+        ms.len(),
+        percentile(&ms, 0.5),
+        percentile(&ms, 0.95),
+        slow_steps.join("\n"),
+    );
+    assert!(
+        rounds >= 3,
+        "the other pads came and went only {rounds} times"
+    );
+    if lost > 0 || !seated_guest {
+        let said: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains(" INFO ") || line.contains(" WARN "))
+            .filter(|line| !line.contains("slow step"))
+            .collect();
+        eprintln!("CHURN daemon said:\n{}", said.join("\n"));
+    }
+    assert!(seated_guest, "the pad that came and went never took a seat");
+    assert_eq!(
+        lost, 0,
+        "player one's presses were lost while other pads came and went"
+    );
+    let worst = ms.last().copied().unwrap_or(0.0);
+    assert!(
+        worst <= PROMPT_MS,
+        "a press of player one's took {worst:.1} ms while other pads came and went"
     );
 
     drop(daemon);

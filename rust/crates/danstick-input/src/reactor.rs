@@ -156,11 +156,23 @@ impl Reactor {
 
     /// Block until something is readable (tick is a descriptor; no timeout needed).
     pub fn wait(&mut self) -> rustix::io::Result<Ready> {
+        self.wait_at_most(None)
+    }
+
+    /// What is readable right now, without waiting; what is left unhandled is reported again.
+    pub fn ready_now(&mut self) -> rustix::io::Result<Ready> {
+        self.wait_at_most(Some(&Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        }))
+    }
+
+    fn wait_at_most(&mut self, timeout: Option<&Timespec>) -> rustix::io::Result<Ready> {
         let mut ready = Ready {
             items: [Watched::Tick; MAX_READY],
             count: 0,
         };
-        let (fired, _) = epoll::wait(&self.epoll, &mut self.raw[..], None)?;
+        let (fired, _) = epoll::wait(&self.epoll, &mut self.raw[..], timeout)?;
         for (slot, event) in ready.items.iter_mut().zip(fired.iter()) {
             *slot = Watched::from_token(event.data.u64());
         }
@@ -242,6 +254,21 @@ mod tests {
         let ready = reactor.wait().expect("the tick must wake the loop");
         assert_eq!(ready.iter().collect::<Vec<_>>(), [Watched::Tick]);
         assert!(reactor.take_tick() >= 1);
+    }
+
+    #[test]
+    fn a_look_without_waiting_leaves_what_it_found_for_the_next_wait() {
+        let mut reactor = Reactor::new(Duration::from_millis(2)).expect("a reactor");
+        assert!(reactor.ready_now().expect("a look").is_empty());
+        std::thread::sleep(Duration::from_millis(5));
+        let seen: Vec<Watched> = reactor.ready_now().expect("a look").iter().collect();
+        assert_eq!(seen, [Watched::Tick]);
+        let again: Vec<Watched> = reactor.wait().expect("a wait").iter().collect();
+        assert_eq!(
+            again,
+            [Watched::Tick],
+            "an unhandled descriptor must be reported again"
+        );
     }
 
     #[test]
