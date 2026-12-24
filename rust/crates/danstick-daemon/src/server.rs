@@ -4430,7 +4430,19 @@ impl Server {
                 .map(|(_, identity)| *identity)
                 .unwrap_or_else(|| publish::identity_of(pad, player, self.mode));
             let name = emit::virtual_name(player);
+            let diag = Instant::now();
             let facts = publish::pad_facts(pad);
+            info!(
+                "slow step part: pad_facts {:.1} ms",
+                diag.elapsed().as_secs_f64() * 1000.0
+            );
+            let diag = Instant::now();
+            let sdl_mapping =
+                publish::stored_sdl_line(player, pad, identity, &facts, &console, &game);
+            info!(
+                "slow step part: sdl_line {:.1} ms",
+                diag.elapsed().as_secs_f64() * 1000.0
+            );
             announce::Attached {
                 player,
                 controller: announce::Controller {
@@ -4456,9 +4468,7 @@ impl Server {
                     identity_mode: self.mode.as_str().to_owned(),
                     name: name.clone(),
                 }),
-                sdl_mapping: publish::stored_sdl_line(
-                    player, pad, identity, &facts, &console, &game,
-                ),
+                sdl_mapping,
             }
         };
         self.tick_laps.lap("event_live");
