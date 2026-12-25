@@ -13,6 +13,8 @@ pub const ABS_X: u16 = 0x00;
 pub const ABS_Y: u16 = 0x01;
 pub const ABS_RX: u16 = 0x03;
 pub const ABS_RY: u16 = 0x04;
+pub const ABS_GAS: u16 = 0x09;
+pub const ABS_BRAKE: u16 = 0x0a;
 pub const ABS_HAT0X: u16 = 0x10;
 pub const ABS_HAT0Y: u16 = 0x11;
 
@@ -36,14 +38,8 @@ pub const FINISH_HOLD_SECONDS: f64 = 2.0;
 
 pub const CAPTURE_GAP_SECONDS: f64 = 0.35;
 
-/// How long every axis must sit still before a walk takes where they sit as rest.
+/// How long a stick off-centre as the walk opened must sit in the middle to count as let go.
 pub const SETTLE_SECONDS: f64 = 0.3;
-
-/// A walk whose axes never sit still takes their rest anyway after this long.
-pub const SETTLE_GIVE_UP_SECONDS: f64 = 3.0;
-
-/// A move smaller than this share of an axis's travel is noise, not a hand.
-const SETTLE_NOISE: f64 = 0.02;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
@@ -87,6 +83,20 @@ pub fn calibrated_rests(
             (code, rest.unwrap_or(span))
         })
         .collect()
+}
+
+fn midpoint(span: AxisSpan) -> f64 {
+    (f64::from(span.minimum) + f64::from(span.maximum)) / 2.0
+}
+
+fn half_travel(span: AxisSpan) -> f64 {
+    (f64::from(span.maximum) - f64::from(span.minimum)) / 2.0
+}
+
+/// Within the re-arm band of the declared middle, where a stick lets go to.
+fn near_middle(span: AxisSpan, value: i32) -> bool {
+    span.maximum > span.minimum
+        && (f64::from(value) - midpoint(span)).abs() <= AXIS_RELEASE * half_travel(span)
 }
 
 pub fn deflection(span: AxisSpan, value: i32) -> f64 {
@@ -189,8 +199,9 @@ pub struct MappingRun {
     last: Option<usize>,
     /// The press captured is a second input for the control, not a replacement.
     pub add: bool,
-    /// While set, axes are only watched: (first seen, last moved).
-    settle: Option<(Option<f64>, Option<f64>)>,
+    /// Axes off the middle as the walk opened, with no calibrated centre: a trigger
+    /// at rest or a stick still held. Each with when it came to the middle.
+    unsure: BTreeMap<u16, Option<f64>>,
 }
 
 impl MappingRun {
@@ -222,42 +233,7 @@ impl MappingRun {
             ended: false,
             last: None,
             add: false,
-            settle: None,
-        }
-    }
-
-    /// Measure each axis's rest once the pad sits still, instead of where it sat on open.
-    ///
-    /// A pad that just navigated a menu can still be held as the walk opens; taking
-    /// that as rest reads its release as a push the other way.
-    pub fn settles(mut self) -> Self {
-        self.settle = Some((None, None));
-        self
-    }
-
-    /// The walk is still waiting for the pad to sit still.
-    pub fn zeroing(&self) -> bool {
-        self.settle.is_some()
-    }
-
-    fn settle_check(&mut self, now: f64) {
-        let Some((first, moved)) = &mut self.settle else {
-            return;
-        };
-        let first = *first.get_or_insert(now);
-        let still_since = moved.unwrap_or(first);
-        if now - still_since < SETTLE_SECONDS && now - first < SETTLE_GIVE_UP_SECONDS {
-            return;
-        }
-        self.settle = None;
-        for (code, value) in &self.axis_at {
-            if *code == ABS_HAT0X || *code == ABS_HAT0Y {
-                continue;
-            }
-            if let Some(span) = self.axes.get_mut(code) {
-                span.rest = (*value).clamp(span.minimum, span.maximum);
-                self.axis_armed.insert(*code, true);
-            }
+            unsure: BTreeMap::new(),
         }
     }
 
@@ -278,6 +254,64 @@ impl MappingRun {
         self.axis_at.extend(values);
         self.disarm_displaced();
         self
+    }
+
+    /// Tell a stick still held as the walk opened from a trigger at rest.
+    ///
+    /// Call after [`Self::opened_at`]. A pad that just drove the overlay's menu can
+    /// still be held as the walk opens, and a rest taken from that instant makes
+    /// letting go read as a full push the other way. Such an axis counts only past
+    /// the middle, where a pulled trigger goes and a released stick does not; once it
+    /// sits in the middle it was a stick, and that is its rest. A calibrated centre
+    /// is kept as it is.
+    pub fn settles(mut self) -> Self {
+        for (&code, &value) in &self.axis_at {
+            let Some(span) = self.axes.get(&code) else {
+                continue;
+            };
+            let calibrated = span.rest != value;
+            let trigger = code == ABS_GAS || code == ABS_BRAKE;
+            if !calibrated && !trigger && !near_middle(*span, value) {
+                self.unsure.insert(code, None);
+            }
+        }
+        self
+    }
+
+    /// Whether an axis's event may be heard, or it may still be a stick let go.
+    fn heard(&mut self, event: Event, now: f64) -> bool {
+        let Some(span) = self.axes.get(&event.code).copied() else {
+            return true;
+        };
+        let Some(since) = self.unsure.get_mut(&event.code) else {
+            return true;
+        };
+        if near_middle(span, event.value) {
+            since.get_or_insert(now);
+            self.settle_unsure(now);
+            return false;
+        }
+        *since = None;
+        let side = (f64::from(span.rest) - midpoint(span)).signum();
+        let past = (f64::from(event.value) - midpoint(span)) * -side;
+        past >= AXIS_THRESHOLD * half_travel(span)
+    }
+
+    fn settle_unsure(&mut self, now: f64) {
+        let settled: Vec<u16> = self
+            .unsure
+            .iter()
+            .filter(|(_, since)| since.is_some_and(|at| now - at >= SETTLE_SECONDS))
+            .map(|(&code, _)| code)
+            .collect();
+        for code in settled {
+            self.unsure.remove(&code);
+            if let (Some(span), Some(&value)) = (self.axes.get_mut(&code), self.axis_at.get(&code))
+            {
+                span.rest = value;
+            }
+            self.axis_armed.insert(code, true);
+        }
     }
 
     /// Refuse an input another control already holds, as every run once did.
@@ -397,7 +431,7 @@ impl MappingRun {
 
     /// Time passing: a hold that reaches the finish tier ends the run without a release.
     pub fn tick(&mut self, now: f64) -> Outcome {
-        self.settle_check(now);
+        self.settle_unsure(now);
         match self.finish_hold(now) {
             Some(fraction) if fraction >= 1.0 => self.finish(),
             _ => Outcome::Ignored,
@@ -528,16 +562,8 @@ impl MappingRun {
         }
 
         if event.kind == EV_ABS {
-            let before = self.axis_at.insert(event.code, event.value);
-            if let (Some((_, moved)), Some(span)) = (&mut self.settle, self.axes.get(&event.code)) {
-                let travel = f64::from(span.maximum) - f64::from(span.minimum);
-                let shift = before.map_or(f64::INFINITY, |b| f64::from((event.value - b).abs()));
-                if shift > travel * SETTLE_NOISE {
-                    *moved = Some(now);
-                }
-            }
-            self.settle_check(now);
-            if self.settle.is_some() {
+            self.axis_at.insert(event.code, event.value);
+            if !self.heard(event, now) {
                 return Outcome::Ignored;
             }
         }
@@ -1269,11 +1295,11 @@ mod tests {
         assert!(run.feed(Event::abs(0x02, 255), 0.2).advanced());
     }
 
-    fn held_stick_run() -> MappingRun {
-        // As the daemon opens a walk: rest is where the stick sits, here held right.
-        let axes: BTreeMap<u16, AxisSpan> =
-            [(ABS_X, span(-32768, 32767, 32767))].into_iter().collect();
-        let opened: BTreeMap<u16, i32> = [(ABS_X, 32767)].into_iter().collect();
+    /// A walk opened as the daemon opens one: each axis's rest is where it sits,
+    /// unless a calibrated centre is given.
+    fn walk_opened_at(code: u16, span_: AxisSpan, at: i32) -> MappingRun {
+        let axes: BTreeMap<u16, AxisSpan> = [(code, span_)].into_iter().collect();
+        let opened: BTreeMap<u16, i32> = [(code, at)].into_iter().collect();
         MappingRun::new(
             1,
             layout::get("snes"),
@@ -1286,53 +1312,73 @@ mod tests {
         .settles()
     }
 
-    #[test]
-    fn a_stick_held_as_the_walk_opens_is_not_taken_as_pushed_the_other_way_on_release() {
-        let mut run = held_stick_run();
-        assert!(run.zeroing());
-        assert_eq!(run.feed(Event::abs(ABS_X, 900), 0.0), Outcome::Ignored);
-        run.tick(0.1);
-        assert!(run.zeroing(), "the stick moved 0.1 s ago");
-        run.tick(0.0 + SETTLE_SECONDS + 0.01);
-        assert!(!run.zeroing());
-        assert_eq!(run.axes[&ABS_X].rest, 900, "rest is where it came to sit");
-        assert_eq!(run.feed(Event::abs(ABS_X, 1500), 0.5), Outcome::Ignored);
-        assert_eq!(run.index(), 0, "a resting stick answered the first prompt");
-        run.feed(Event::key(0x130, 1), 0.6);
-        assert!(run.feed(Event::key(0x130, 0), 0.65).advanced());
+    /// Held at the end for half a second, then let go to just off centre.
+    fn held_then_let_go(run: &mut MappingRun) -> Vec<Outcome> {
+        let mut out = vec![run.feed(Event::abs(ABS_X, 32767), 0.0)];
+        run.tick(0.25);
+        out.push(run.feed(Event::abs(ABS_X, 32767), 0.5));
+        out.push(run.feed(Event::abs(ABS_X, 900), 0.55));
+        run.tick(0.7);
+        out.push(run.feed(Event::abs(ABS_X, 1100), 0.75));
+        run.tick(0.55 + SETTLE_SECONDS + 0.01);
+        out.push(run.feed(Event::abs(ABS_X, 1500), 1.0));
+        out
     }
 
     #[test]
-    fn a_pad_that_never_sits_still_is_walked_anyway() {
-        let mut run = held_stick_run();
-        for step in 0..40 {
-            let at = f64::from(step) * 0.1;
-            run.feed(Event::abs(ABS_X, if step % 2 == 0 { 0 } else { 5000 }), at);
-        }
+    fn a_stick_held_as_the_walk_opens_then_let_go_answers_nothing() {
+        let mut run = walk_opened_at(ABS_X, span(-32768, 32767, 32767), 32767);
+        let outcomes = held_then_let_go(&mut run);
         assert!(
-            !run.zeroing(),
-            "the walk waited past {SETTLE_GIVE_UP_SECONDS} s"
+            outcomes.iter().all(|o| *o == Outcome::Ignored),
+            "{outcomes:?}"
+        );
+        assert_eq!(run.index(), 0, "letting go answered the first prompt");
+        assert_eq!(run.axes[&ABS_X].rest, 1100, "rest is where it came to sit");
+        assert!(
+            run.feed(Event::abs(ABS_X, -32768), 1.1).advanced(),
+            "once let go, the stick is heard from its rest"
         );
     }
 
     #[test]
-    fn a_trigger_resting_at_its_end_keeps_that_rest_and_a_pull_is_taken() {
-        let axes: BTreeMap<u16, AxisSpan> = [(0x0a, span(0, 1023, 0))].into_iter().collect();
-        let opened: BTreeMap<u16, i32> = [(0x0a, 0)].into_iter().collect();
-        let mut run = MappingRun::new(
-            1,
-            layout::get("snes"),
-            Vec::new(),
-            String::new(),
-            axes,
-            BTreeSet::new(),
-        )
-        .opened_at(&opened)
-        .settles();
-        run.tick(0.0);
-        run.tick(SETTLE_SECONDS + 0.01);
-        assert_eq!(run.axes[&0x0a].rest, 0);
-        assert!(run.feed(Event::abs(0x0a, 1023), 0.5).advanced());
+    fn a_calibrated_stick_held_as_the_walk_opens_keeps_its_centre() {
+        let mut run = walk_opened_at(ABS_X, span(-32768, 32767, 120), 32767);
+        let outcomes = held_then_let_go(&mut run);
+        assert!(
+            outcomes.iter().all(|o| *o == Outcome::Ignored),
+            "{outcomes:?}"
+        );
+        assert_eq!(run.axes[&ABS_X].rest, 120, "the calibrated centre stays");
+    }
+
+    #[test]
+    fn a_held_stick_pushed_across_the_middle_answers_that_way() {
+        let mut run = walk_opened_at(ABS_X, span(-32768, 32767, 32767), 32767);
+        let Outcome::Recorded { binding, .. } = run.feed(Event::abs(ABS_X, -32768), 0.1) else {
+            panic!("a full push the other way was not heard");
+        };
+        assert_eq!(binding, Binding::axis(0, -1));
+    }
+
+    #[test]
+    fn a_trigger_at_rest_needs_a_pull_past_the_middle_of_its_travel() {
+        let mut run = walk_opened_at(0x02, span(0, 255, 0), 0);
+        assert_eq!(run.feed(Event::abs(0x02, 180), 0.0), Outcome::Ignored);
+        run.feed(Event::abs(0x02, 0), 0.1);
+        assert!(run.feed(Event::abs(0x02, 255), 0.6).advanced());
+    }
+
+    #[test]
+    fn gas_and_brake_are_triggers_and_heard_as_before() {
+        let mut run = walk_opened_at(ABS_BRAKE, span(0, 1023, 0), 0);
+        assert!(run.feed(Event::abs(ABS_BRAKE, 1023), 0.0).advanced());
+    }
+
+    #[test]
+    fn a_stick_centred_as_the_walk_opens_is_heard_at_once() {
+        let mut run = walk_opened_at(ABS_X, span(-32768, 32767, 900), 900);
+        assert!(run.feed(Event::abs(ABS_X, -32768), 0.0).advanced());
     }
 
     #[test]
