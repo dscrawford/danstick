@@ -45,9 +45,23 @@ fn input(binding: &Binding, own: &BTreeMap<Control, Binding>) -> Value {
     })
 }
 
+/// The scopes a clone falls back through from `asked`, as `resolve` would with it in play.
+pub fn fallback(asked: &str, console_in_play: &str) -> Vec<String> {
+    let console = crate::scope::console_of(asked);
+    if !console.is_empty() {
+        return crate::scope::order(console, "");
+    }
+    let game = crate::scope::game_of(asked);
+    if !game.is_empty() {
+        return crate::scope::order(console_in_play, game);
+    }
+    vec![crate::scope::UNIVERSAL.to_owned()]
+}
+
 /// The `bindings` event: every control's inputs, primary first; an unwalked scope is the pad's own.
 pub fn bindings(
     player: u32,
+    asked: &str,
     scope: &str,
     mapping: &Mapping,
     own: &BTreeMap<Control, Binding>,
@@ -67,6 +81,7 @@ pub fn bindings(
     json!({
         "event": "bindings",
         "player": player,
+        "asked": asked,
         "scope": scope,
         "layout": mapping.layout,
         "walked": walked,
@@ -97,9 +112,13 @@ mod tests {
         mapping.add("a", Binding::button(1));
         mapping.add("z", Binding::button(4));
         mapping.add("z", Binding::button(9));
-        let event = bindings(2, "console:gamecube", &mapping, &own());
+        let event = bindings(2, "game:x", "console:gamecube", &mapping, &own());
         assert_eq!(event["walked"], true);
         assert_eq!(event["layout"], "gamecube");
+        assert_eq!(
+            (event["asked"].as_str(), event["scope"].as_str()),
+            (Some("game:x"), Some("console:gamecube"))
+        );
         assert_eq!(event["controls"]["a"][0]["own"], "b");
         assert_eq!(event["controls"]["z"][0]["own"], "leftshoulder");
         assert_eq!(
@@ -112,8 +131,22 @@ mod tests {
     }
 
     #[test]
+    fn a_scope_falls_back_the_way_the_clone_does() {
+        assert_eq!(
+            fallback("game:dk64", "n64"),
+            ["game:dk64", "console:n64", ""]
+        );
+        assert_eq!(fallback("game:dk64", ""), ["game:dk64", ""]);
+        assert_eq!(
+            fallback("console:gamecube", "n64"),
+            ["console:gamecube", ""]
+        );
+        assert_eq!(fallback("", "n64"), [""]);
+    }
+
+    #[test]
     fn an_unwalked_scope_reports_the_pads_own_controls() {
-        let event = bindings(1, "", &Mapping::default(), &own());
+        let event = bindings(1, "", "", &Mapping::default(), &own());
         assert_eq!(event["walked"], false);
         assert_eq!(event["controls"]["a"][0]["own"], "a");
         assert_eq!(event["controls"]["dpup"][0]["name"], "Hat 0 Up");

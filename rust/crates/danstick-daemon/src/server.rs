@@ -1819,21 +1819,28 @@ impl Server {
         let Some(pad) = self.pad_for_player(player) else {
             return events::error(format!("no controller assigned to player {player}"));
         };
-        let (scope, mapping) = match scope {
-            Some(scope) => {
-                let key = if scope.is_empty() {
-                    scope::UNIVERSAL
-                } else {
-                    scope
-                };
-                let stored = profiles::load(&pad, None)
-                    .and_then(|profile| profile.mappings.get(key).cloned())
-                    .unwrap_or_default();
-                (key.to_owned(), stored)
+        // An empty scope shows what the clone falls back to, not nothing.
+        let (asked, (scope, mapping)) = match scope {
+            Some(asked) => {
+                let profile = profiles::load(&pad, None).unwrap_or_default();
+                let found = danstick_core::report::fallback(asked, &self.playing.console)
+                    .into_iter()
+                    .find_map(|key| profile.usable(&key).cloned().map(|m| (key, m)))
+                    .unwrap_or_else(|| (asked.to_owned(), Default::default()));
+                (asked.to_owned(), found)
             }
-            None => publish::resolved(&pad, &self.playing.console, &self.playing.game),
+            None => {
+                let found = publish::resolved(&pad, &self.playing.console, &self.playing.game);
+                (found.0.clone(), found)
+            }
         };
-        danstick_core::report::bindings(player, &scope, &mapping, &self.own_bindings(player))
+        danstick_core::report::bindings(
+            player,
+            &asked,
+            &scope,
+            &mapping,
+            &self.own_bindings(player),
+        )
     }
 
     fn forget_pad(&mut self, player: u32) {
