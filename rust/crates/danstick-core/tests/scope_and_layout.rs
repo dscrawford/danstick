@@ -25,10 +25,11 @@ fn expected_overrides(pairs: &[(Control, &str)]) -> Vec<(Control, String)> {
 }
 
 fn effective_key(overrides: &BTreeMap<Control, String>, control: Control) -> String {
-    overrides
-        .get(&control)
-        .cloned()
-        .unwrap_or_else(|| control.retroarch_key().unwrap_or_default().to_owned())
+    match overrides.get(&control) {
+        Some(key) if key == danstick_core::retroarch::UNWIRED => String::new(),
+        Some(key) => key.clone(),
+        None => control.retroarch_key().unwrap_or_default().to_owned(),
+    }
 }
 
 #[test]
@@ -611,7 +612,8 @@ fn every_override_is_spelled_like_a_retroarch_autoconfig_key() {
     for layout in layout::all() {
         for (control, key) in layout.retroarch_keys() {
             assert!(
-                key.starts_with("input_") && key.ends_with("_btn"),
+                key == danstick_core::retroarch::UNWIRED
+                    || (key.starts_with("input_") && key.ends_with("_btn")),
                 "{}: {control} overrides to {key:?}",
                 layout.id
             );
@@ -902,6 +904,7 @@ fn the_gamecube_override_map_is_exactly_the_dolphin_reading() {
             (Control::X, "input_x_btn"),
             (Control::Y, "input_y_btn"),
             (Control::LeftShoulder, "input_r_btn"),
+            (Control::RightShoulder, danstick_core::retroarch::UNWIRED),
             (Control::LeftTrigger, "input_l2_btn"),
             (Control::RightTrigger, "input_r2_btn"),
         ])
@@ -1076,7 +1079,7 @@ fn an_arcade_stick_is_six_buttons_a_stick_and_a_coin_slot() {
 
 #[test]
 fn a_gamecube_pad_has_a_c_stick_a_z_button_and_no_select() {
-    // L and R are the triggers and Z the left shoulder, as Dolphin reads them; Z is RetroPad R.
+    // L and R are the triggers and Z either shoulder, as Dolphin reads them; Z is RetroPad R.
     let order = layout::get("gamecube").order();
     assert_eq!(
         order,
@@ -1093,6 +1096,7 @@ fn a_gamecube_pad_has_a_c_stick_a_z_button_and_no_select() {
             Control::LeftTrigger,
             Control::RightTrigger,
             Control::LeftShoulder,
+            Control::RightShoulder,
             Control::RightStickUp,
             Control::RightStickDown,
             Control::RightStickLeft,
@@ -1116,7 +1120,6 @@ fn a_gamecube_pad_has_a_c_stick_a_z_button_and_no_select() {
         Some("Control stick up"),
         "in the console's own words, not SDL's"
     );
-    assert!(!order.contains(&Control::RightShoulder));
 }
 
 #[test]

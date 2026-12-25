@@ -822,6 +822,15 @@
      "y": 0.24
     },
     {
+     "canonical": "rightshoulder",
+     "kind": "shoulder",
+     "label": "Z (second button)",
+     "radius": 0.04,
+     "retroarch": "none",
+     "x": 0.86,
+     "y": 0.24
+    },
+    {
      "canonical": "rightstick_up",
      "kind": "stick",
      "label": "C-stick up",

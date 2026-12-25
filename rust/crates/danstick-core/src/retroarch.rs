@@ -36,6 +36,9 @@ pub fn drop_shadowed_axis_halves(lines: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// A layout's `retroarch` for a control that writes no line, as a second Z already wired.
+pub const UNWIRED: &str = "none";
+
 /// Autoconfig entries for captured controls.
 pub fn lines(
     bindings: &BTreeMap<Control, Binding>,
@@ -53,6 +56,7 @@ pub fn lines(
             continue;
         };
         let key = match overrides.get(&control) {
+            Some(override_key) if override_key == UNWIRED => continue,
             Some(override_key) if !override_key.is_empty() => override_key.clone(),
             _ => match control.retroarch_key() {
                 Some(key) => key.to_owned(),
@@ -264,6 +268,16 @@ mod tests {
             &BTreeMap::new(),
         );
         assert_eq!(out, ["input_b_btn = \"1\""]);
+    }
+
+    #[test]
+    fn a_gamecube_walk_writes_its_second_z_nowhere_and_its_first_as_retropad_r() {
+        let walked = bindings(&[
+            (Control::LeftShoulder, Binding::button(4)),
+            (Control::RightShoulder, Binding::button(5)),
+        ]);
+        let out = lines(&walked, &crate::layout::get("gamecube").retroarch_keys());
+        assert_eq!(out, ["input_r_btn = \"4\""]);
     }
 
     #[test]

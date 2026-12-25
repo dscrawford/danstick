@@ -228,8 +228,8 @@ fn a_gamecube_capture_still_asks_about_the_c_stick_as_it_always_did() {
     );
     assert_eq!(
         order.len(),
-        20,
-        "sixteen controls, and the stick makes twenty"
+        21,
+        "seventeen controls, and the stick makes twenty-one"
     );
 
     let clock = skip_to(&mut run, position_of("gamecube", Control::RightStickUp));
