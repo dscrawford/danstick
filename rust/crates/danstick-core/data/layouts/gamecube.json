@@ -113,6 +113,15 @@
       "retroarch": "input_r_btn"
     },
     {
+      "canonical": "rightshoulder",
+      "label": "Z (second button)",
+      "x": 0.86,
+      "y": 0.24,
+      "kind": "shoulder",
+      "radius": 0.04,
+      "retroarch": "none"
+    },
+    {
       "canonical": "rightstick_up",
       "label": "C-stick up",
       "x": 0.5,

@@ -19,7 +19,7 @@ pub const BINDINGS: [(&str, &str); 22] = [
     ("Buttons/B", "`Button E`"),
     ("Buttons/X", "`Button N`"),
     ("Buttons/Y", "`Button W`"),
-    ("Buttons/Z", "`Shoulder L`"), // Z on left bumper (triggers are L/R)
+    ("Buttons/Z", "`Shoulder L`|`Shoulder R`"), // Z on either bumper (triggers are L/R)
     ("Buttons/Start", "`Start`"),
     ("Main Stick/Up", "`Left Y+`|`Pad N`"),
     ("Main Stick/Down", "`Left Y-`|`Pad S`"),
@@ -422,14 +422,23 @@ mod tests {
             other => panic!("{other}"),
         };
         let layout = crate::layout::get("gamecube");
-        for (label, key) in [("L", "Triggers/L"), ("R", "Triggers/R"), ("Z", "Buttons/Z")] {
+        for (label, key) in [
+            ("L", "Triggers/L"),
+            ("R", "Triggers/R"),
+            ("Z", "Buttons/Z"),
+            ("Z (second button)", "Buttons/Z"),
+        ] {
             let walked = layout
                 .controls
                 .iter()
                 .find(|c| c.label == label)
                 .expect(label);
             let (_, read) = BINDINGS.iter().find(|(k, _)| *k == key).expect(key);
-            assert_eq!(field(read), walked.canonical.as_str(), "{label}");
+            let reads: Vec<&str> = read.split('|').map(field).collect();
+            assert!(
+                reads.contains(&walked.canonical.as_str()),
+                "{label}: {read}"
+            );
         }
     }
 
@@ -442,7 +451,7 @@ mod tests {
             "Buttons/B = `Button E`",
             "Buttons/X = `Button N`",
             "Buttons/Y = `Button W`",
-            "Buttons/Z = `Shoulder L`",
+            "Buttons/Z = `Shoulder L`|`Shoulder R`",
             "Buttons/Start = `Start`",
             "Main Stick/Up = `Left Y+`|`Pad N`",
             "Main Stick/Down = `Left Y-`|`Pad S`",
