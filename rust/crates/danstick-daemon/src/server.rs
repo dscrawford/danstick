@@ -919,6 +919,10 @@ impl Server {
                 scope,
                 control,
             } => self.forget_binding(as_player(player), &scope, control.as_deref()),
+            Command::Bindings { player, scope } => {
+                let reply = self.bindings_of(as_player(player), scope.as_deref());
+                self.send(fd, &reply);
+            }
             Command::SkipControl => self.skip_control(),
             Command::Calibrate { player } => self.begin_calibration(as_player(player)),
             Command::ConfigureEnd => {
@@ -1808,6 +1812,28 @@ impl Server {
         self.remap_clone(player);
         let state = self.state_event();
         self.broadcast(&state);
+    }
+
+    /// A seat's inputs per control under `scope`, or the scope its clone is driven by.
+    fn bindings_of(&self, player: u32, scope: Option<&str>) -> serde_json::Value {
+        let Some(pad) = self.pad_for_player(player) else {
+            return events::error(format!("no controller assigned to player {player}"));
+        };
+        let (scope, mapping) = match scope {
+            Some(scope) => {
+                let key = if scope.is_empty() {
+                    scope::UNIVERSAL
+                } else {
+                    scope
+                };
+                let stored = profiles::load(&pad, None)
+                    .and_then(|profile| profile.mappings.get(key).cloned())
+                    .unwrap_or_default();
+                (key.to_owned(), stored)
+            }
+            None => publish::resolved(&pad, &self.playing.console, &self.playing.game),
+        };
+        danstick_core::report::bindings(player, &scope, &mapping, &self.own_bindings(player))
     }
 
     fn forget_pad(&mut self, player: u32) {

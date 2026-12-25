@@ -74,6 +74,9 @@ fn as_fields(command: &Command) -> Value {
             scope,
             control,
         } => json!({"cmd": "forget", "player": player, "scope": scope, "control": control}),
+        Command::Bindings { player, scope } => {
+            json!({"cmd": "bindings", "player": player, "scope": scope})
+        }
         Command::Slots(change) => json!({
             "cmd": "slots", "mode": change.mode, "count": change.count, "on_leave": change.on_leave,
             "layout": change.layout
