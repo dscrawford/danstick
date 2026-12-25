@@ -36,6 +36,15 @@ pub const FINISH_HOLD_SECONDS: f64 = 2.0;
 
 pub const CAPTURE_GAP_SECONDS: f64 = 0.35;
 
+/// How long every axis must sit still before a walk takes where they sit as rest.
+pub const SETTLE_SECONDS: f64 = 0.3;
+
+/// A walk whose axes never sit still takes their rest anyway after this long.
+pub const SETTLE_GIVE_UP_SECONDS: f64 = 3.0;
+
+/// A move smaller than this share of an axis's travel is noise, not a hand.
+const SETTLE_NOISE: f64 = 0.02;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
     pub kind: u16,
@@ -180,6 +189,8 @@ pub struct MappingRun {
     last: Option<usize>,
     /// The press captured is a second input for the control, not a replacement.
     pub add: bool,
+    /// While set, axes are only watched: (first seen, last moved).
+    settle: Option<(Option<f64>, Option<f64>)>,
 }
 
 impl MappingRun {
@@ -211,6 +222,42 @@ impl MappingRun {
             ended: false,
             last: None,
             add: false,
+            settle: None,
+        }
+    }
+
+    /// Measure each axis's rest once the pad sits still, instead of where it sat on open.
+    ///
+    /// A pad that just navigated a menu can still be held as the walk opens; taking
+    /// that as rest reads its release as a push the other way.
+    pub fn settles(mut self) -> Self {
+        self.settle = Some((None, None));
+        self
+    }
+
+    /// The walk is still waiting for the pad to sit still.
+    pub fn zeroing(&self) -> bool {
+        self.settle.is_some()
+    }
+
+    fn settle_check(&mut self, now: f64) {
+        let Some((first, moved)) = &mut self.settle else {
+            return;
+        };
+        let first = *first.get_or_insert(now);
+        let still_since = moved.unwrap_or(first);
+        if now - still_since < SETTLE_SECONDS && now - first < SETTLE_GIVE_UP_SECONDS {
+            return;
+        }
+        self.settle = None;
+        for (code, value) in &self.axis_at {
+            if *code == ABS_HAT0X || *code == ABS_HAT0Y {
+                continue;
+            }
+            if let Some(span) = self.axes.get_mut(code) {
+                span.rest = (*value).clamp(span.minimum, span.maximum);
+                self.axis_armed.insert(*code, true);
+            }
         }
     }
 
@@ -350,6 +397,7 @@ impl MappingRun {
 
     /// Time passing: a hold that reaches the finish tier ends the run without a release.
     pub fn tick(&mut self, now: f64) -> Outcome {
+        self.settle_check(now);
         match self.finish_hold(now) {
             Some(fraction) if fraction >= 1.0 => self.finish(),
             _ => Outcome::Ignored,
@@ -480,7 +528,18 @@ impl MappingRun {
         }
 
         if event.kind == EV_ABS {
-            self.axis_at.insert(event.code, event.value);
+            let before = self.axis_at.insert(event.code, event.value);
+            if let (Some((_, moved)), Some(span)) = (&mut self.settle, self.axes.get(&event.code)) {
+                let travel = f64::from(span.maximum) - f64::from(span.minimum);
+                let shift = before.map_or(f64::INFINITY, |b| f64::from((event.value - b).abs()));
+                if shift > travel * SETTLE_NOISE {
+                    *moved = Some(now);
+                }
+            }
+            self.settle_check(now);
+            if self.settle.is_some() {
+                return Outcome::Ignored;
+            }
         }
         if now < self.blocked_until {
             if event.kind == EV_KEY && event.value == 0 {
@@ -1208,6 +1267,72 @@ mod tests {
         assert_eq!(run.index(), 0);
         run.feed(Event::abs(0x02, 128), 0.1);
         assert!(run.feed(Event::abs(0x02, 255), 0.2).advanced());
+    }
+
+    fn held_stick_run() -> MappingRun {
+        // As the daemon opens a walk: rest is where the stick sits, here held right.
+        let axes: BTreeMap<u16, AxisSpan> =
+            [(ABS_X, span(-32768, 32767, 32767))].into_iter().collect();
+        let opened: BTreeMap<u16, i32> = [(ABS_X, 32767)].into_iter().collect();
+        MappingRun::new(
+            1,
+            layout::get("snes"),
+            (0x130..0x13a).collect(),
+            String::new(),
+            axes,
+            BTreeSet::new(),
+        )
+        .opened_at(&opened)
+        .settles()
+    }
+
+    #[test]
+    fn a_stick_held_as_the_walk_opens_is_not_taken_as_pushed_the_other_way_on_release() {
+        let mut run = held_stick_run();
+        assert!(run.zeroing());
+        assert_eq!(run.feed(Event::abs(ABS_X, 900), 0.0), Outcome::Ignored);
+        run.tick(0.1);
+        assert!(run.zeroing(), "the stick moved 0.1 s ago");
+        run.tick(0.0 + SETTLE_SECONDS + 0.01);
+        assert!(!run.zeroing());
+        assert_eq!(run.axes[&ABS_X].rest, 900, "rest is where it came to sit");
+        assert_eq!(run.feed(Event::abs(ABS_X, 1500), 0.5), Outcome::Ignored);
+        assert_eq!(run.index(), 0, "a resting stick answered the first prompt");
+        run.feed(Event::key(0x130, 1), 0.6);
+        assert!(run.feed(Event::key(0x130, 0), 0.65).advanced());
+    }
+
+    #[test]
+    fn a_pad_that_never_sits_still_is_walked_anyway() {
+        let mut run = held_stick_run();
+        for step in 0..40 {
+            let at = f64::from(step) * 0.1;
+            run.feed(Event::abs(ABS_X, if step % 2 == 0 { 0 } else { 5000 }), at);
+        }
+        assert!(
+            !run.zeroing(),
+            "the walk waited past {SETTLE_GIVE_UP_SECONDS} s"
+        );
+    }
+
+    #[test]
+    fn a_trigger_resting_at_its_end_keeps_that_rest_and_a_pull_is_taken() {
+        let axes: BTreeMap<u16, AxisSpan> = [(0x0a, span(0, 1023, 0))].into_iter().collect();
+        let opened: BTreeMap<u16, i32> = [(0x0a, 0)].into_iter().collect();
+        let mut run = MappingRun::new(
+            1,
+            layout::get("snes"),
+            Vec::new(),
+            String::new(),
+            axes,
+            BTreeSet::new(),
+        )
+        .opened_at(&opened)
+        .settles();
+        run.tick(0.0);
+        run.tick(SETTLE_SECONDS + 0.01);
+        assert_eq!(run.axes[&0x0a].rest, 0);
+        assert!(run.feed(Event::abs(0x0a, 1023), 0.5).advanced());
     }
 
     #[test]

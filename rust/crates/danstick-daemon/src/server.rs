@@ -1860,6 +1860,7 @@ impl Server {
         let run = MappingRun::new(player, layout, keys, scope.to_owned(), axes, held)
             .seeded(&stored)
             .opened_at(&values)
+            .settles()
             .strict(strict);
         self.pending_scope.clear();
         self.confirm.clear();
@@ -1926,6 +1927,7 @@ impl Server {
         let run = MappingRun::new(player, layout, keys, scope.to_owned(), axes, held)
             .seeded(&stored)
             .opened_at(&values)
+            .settles()
             .strict(strict);
         let Some(mut run) = run.only(wanted) else {
             self.release_solo();

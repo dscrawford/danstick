@@ -3907,3 +3907,22 @@ two together.
 
 **Worth generalising.** Two tables that must agree, in two files, agree only
 while a test reads both.
+
+## A walk took a stick let go as a stick pushed the other way
+
+Walking pads in the overlay over Mario Party 4, the owner found the walk
+"holding left stick left when nothing is pressed". A walk took each axis's
+rest from where it sat as the walk opened: the calibrated centre where there
+was one, otherwise the kernel's current value. The overlay is driven with
+the same pad, so the stick that just picked "walk" in the menu can still be
+held as the walk opens. Its rest was then the end of its travel, and letting
+go read as a full push the other way: the first prompt, A, was bound to
+"left stick left" before anything was pressed.
+
+A walk now waits for the pad to sit still (`SETTLE_SECONDS`, 0.3 s with no
+axis moving more than 2% of its travel) and takes every axis's rest from
+there. Until then axes are only watched; buttons are heard as before. A pad
+whose axes never settle is walked anyway after `SETTLE_GIVE_UP_SECONDS`.
+
+**Worth generalising.** Where an input sits at one instant is not where it
+rests; the overlay's own navigation guarantees the instant is a bad one.
