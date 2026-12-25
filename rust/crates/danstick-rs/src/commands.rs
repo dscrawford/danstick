@@ -166,7 +166,27 @@ pub fn cmd_setup(wanted: Option<u32>) -> Result<()> {
     Ok(())
 }
 
-pub fn cmd_forget(all: bool) -> Result<()> {
+/// Lists what forget would delete and asks; with no terminal to ask on, refuses.
+fn confirm_forget(targets: &[PathBuf]) -> Result<bool> {
+    use std::io::IsTerminal;
+    println!("This deletes {} saved profile(s):", targets.len());
+    for path in targets {
+        println!(
+            "  {}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+    }
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!("not a terminal, so nothing was forgotten; pass --yes to forget them");
+    }
+    print!("Forget them? [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
+pub fn cmd_forget(all: bool, yes: bool) -> Result<()> {
     let directory = profiles::dir();
     let connected: BTreeSet<String> = discover()
         .unwrap_or_default()
@@ -206,6 +226,10 @@ pub fn cmd_forget(all: bool) -> Result<()> {
         {
             targets.push(path.clone());
         }
+    }
+    if !targets.is_empty() && !yes && !confirm_forget(&targets)? {
+        println!("Nothing forgotten.");
+        return Ok(());
     }
     let mut removed = 0;
     for path in &targets {

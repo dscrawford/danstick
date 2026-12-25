@@ -48,7 +48,24 @@ fn main() -> Result<()> {
                 .map(|value| parse_number(&value, "--players"));
             commands::cmd_setup(wanted)
         }
-        Some("forget") => commands::cmd_forget(rest.iter().any(|arg| arg == "--all")),
+        Some("forget") => {
+            if rest.iter().any(|arg| arg == "-h" || arg == "--help") {
+                print!("{FORGET_USAGE}");
+                return Ok(());
+            }
+            if let Some(unknown) = rest
+                .iter()
+                .find(|arg| !["--all", "--yes", "-y"].contains(&arg.as_str()))
+            {
+                eprintln!("danstick: forget does not take {unknown:?}");
+                eprint!("{FORGET_USAGE}");
+                std::process::exit(2);
+            }
+            commands::cmd_forget(
+                rest.iter().any(|arg| arg == "--all"),
+                rest.iter().any(|arg| arg == "--yes" || arg == "-y"),
+            )
+        }
         Some("calibrate") => {
             commands::cmd_calibrate(rest.iter().any(|arg| arg == "-f" || arg == "--force"))
         }
@@ -111,7 +128,7 @@ fn parse_number<T: std::str::FromStr>(value: &str, flag: &str) -> T {
 
 fn usage() {
     eprintln!(
-        "usage: danstick list [--json] | setup | map | calibrate | tune | forget | run | \
+        "usage: danstick list [--json] | setup | map | calibrate | tune | forget [--all] [--yes] | run | \
          serve [--fresh] [--follow PID] [--slots fixed|on-demand] [--slot-count N] [--on-leave stay|destroy] [--layout position|label] | \
          hide | ensure-daemon [--check] [--fresh] [--follow PID] | \
          emit [--keyboard N] [--cemu-dir D] [--dolphin-dir D] [--ares-settings F] \
@@ -830,6 +847,14 @@ fn install_signal_handlers(stop: &Arc<AtomicBool>) -> Result<()> {
     }
     Ok(())
 }
+
+const FORGET_USAGE: &str = "\
+usage: danstick forget [--all] [--yes]
+
+Deletes the saved walks, calibration and tuning of every connected controller
+(with --all, of every controller ever saved). It lists them and asks first;
+--yes skips the question, and is needed when there is no terminal to ask on.
+";
 
 const TUNE_USAGE: &str = "\
 usage: danstick tune [--pad NAME] [--deadzone F | --deadzone CODE=F]... [--debounce MS]
