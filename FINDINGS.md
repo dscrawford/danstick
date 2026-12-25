@@ -3907,3 +3907,33 @@ two together.
 
 **Worth generalising.** Two tables that must agree, in two files, agree only
 while a test reads both.
+
+## A walk took a stick let go as a stick pushed the other way
+
+Walking pads in the overlay over Mario Party 4, the owner found the walk
+"holding left stick left when nothing is pressed". A walk took each axis's
+rest from where it sat as the walk opened: the calibrated centre where there
+was one, otherwise the kernel's current value. The overlay is driven with
+the same pad, so the stick that just picked "walk" in the menu can still be
+held as the walk opens. Its rest was then the end of its travel, and letting
+go read as a full push the other way: the first prompt, A, was bound to
+"left stick left" before anything was pressed.
+
+A first fix took every axis's rest once the pad had sat still for 0.3 s.
+Review found it made things worse. A calibrated stick held still for longer
+lost its calibrated centre, which had protected it. An uncalibrated one held
+still was taken as resting again.
+
+What the walk can tell apart is this. A stick lets go to the middle, while a
+trigger rests at an end and is pulled across the middle. So an axis that is
+off the middle as the walk opens, and has no calibrated centre, is unsure:
+- **It counts only past the middle.** A full push the other way, or a
+  trigger pulled more than about 78% of its travel, is heard.
+- **It stops being unsure once it sits in the middle for `SETTLE_SECONDS`.**
+  It was a stick, and where it sits is its rest.
+
+`ABS_GAS`/`ABS_BRAKE` are always triggers and are heard as before.
+A calibrated axis keeps its centre, and the existing disarm still applies.
+
+**Worth generalising.** Where an input sits at one instant is not where it
+rests; the overlay's own navigation guarantees the instant is a bad one.

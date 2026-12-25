@@ -393,7 +393,9 @@ pub fn cmd_map(layout_id: Option<String>, which: Option<String>, scope: String) 
         capture::SKIP_HOLD_SECONDS
     );
     println!("Ctrl-C to abandon without saving.\n");
-    let mut run = MappingRun::new(1, layout, keys, scope.clone(), axes, held).opened_at(&opened);
+    let mut run = MappingRun::new(1, layout, keys, scope.clone(), axes, held)
+        .opened_at(&opened)
+        .settles();
     let started = std::time::Instant::now();
     let mut shown = usize::MAX;
     while !run.finished() {
