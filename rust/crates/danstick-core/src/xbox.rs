@@ -34,6 +34,8 @@ pub const ABS_Z: u16 = 0x02;
 pub const ABS_RX: u16 = 0x03;
 pub const ABS_RY: u16 = 0x04;
 pub const ABS_RZ: u16 = 0x05;
+pub const ABS_GAS: u16 = 0x09;
+pub const ABS_BRAKE: u16 = 0x0a;
 
 pub const STICK_MIN: i32 = -32768;
 pub const STICK_MAX: i32 = 32767;
@@ -261,18 +263,8 @@ pub fn own_bindings(
     }
     let axis_codes = spans.keys().copied().filter(|c| !HAT_CODES.contains(c));
     for (index, code) in axis_codes.enumerate() {
-        let centred = spans[&code].rests_centred();
-        let halves: &[(Control, i32)] = match code {
-            ABS_X => &[(Control::LeftStickLeft, -1), (Control::LeftStickRight, 1)],
-            ABS_Y => &[(Control::LeftStickUp, -1), (Control::LeftStickDown, 1)],
-            ABS_RX => &[(Control::RightStickLeft, -1), (Control::RightStickRight, 1)],
-            ABS_RY => &[(Control::RightStickUp, -1), (Control::RightStickDown, 1)],
-            ABS_Z if !centred => &[(Control::LeftTrigger, 1)],
-            ABS_RZ if !centred => &[(Control::RightTrigger, 1)],
-            _ => &[],
-        };
-        for &(control, sign) in halves {
-            out.insert(control, Binding::axis(index as i32, sign));
+        for &(control, sign) in axis_by_convention(code, spans) {
+            out.insert(control, Binding::axis(index as i32, i32::from(sign)));
         }
     }
     if spans.contains_key(&ABS_HAT0Y) {
@@ -284,6 +276,32 @@ pub fn own_bindings(
         out.entry(Control::DpadLeft).or_insert(Binding::hat(0, 8));
     }
     out
+}
+
+/// The controls an axis drives on the kernel's convention, each with its direction.
+fn axis_by_convention(code: u16, spans: &BTreeMap<u16, AxisSpan>) -> &'static [(Control, i8)] {
+    let centred = spans.get(&code).is_some_and(|span| span.rests_centred());
+    // Bluetooth Xbox-style pads put the triggers on GAS/BRAKE and the right stick on Z/RZ.
+    let z_is_the_right_stick = !spans.contains_key(&ABS_RX) && !spans.contains_key(&ABS_RY);
+    match code {
+        ABS_X => &[(Control::LeftStickLeft, -1), (Control::LeftStickRight, 1)],
+        ABS_Y => &[(Control::LeftStickUp, -1), (Control::LeftStickDown, 1)],
+        ABS_RX => &[(Control::RightStickLeft, -1), (Control::RightStickRight, 1)],
+        ABS_RY => &[(Control::RightStickUp, -1), (Control::RightStickDown, 1)],
+        ABS_Z if !centred => &[(Control::LeftTrigger, 1)],
+        ABS_RZ if !centred => &[(Control::RightTrigger, 1)],
+        ABS_Z if z_is_the_right_stick => {
+            &[(Control::RightStickLeft, -1), (Control::RightStickRight, 1)]
+        }
+        ABS_RZ if z_is_the_right_stick => {
+            &[(Control::RightStickUp, -1), (Control::RightStickDown, 1)]
+        }
+        ABS_BRAKE if !centred => &[(Control::LeftTrigger, 1)],
+        ABS_GAS if !centred => &[(Control::RightTrigger, 1)],
+        ABS_HAT0X => &[(Control::DpadLeft, -1), (Control::DpadRight, 1)],
+        ABS_HAT0Y => &[(Control::DpadUp, -1), (Control::DpadDown, 1)],
+        _ => &[],
+    }
 }
 
 /// Source key codes in SDL's button order, the order a button binding's index counts in.
@@ -353,42 +371,14 @@ impl Translator {
                     out.keys.entry(code).or_default().push(control);
                 }
             }
-            for (&code, span) in spans {
-                match code {
-                    ABS_X | ABS_Y => {
-                        out.carried_axes.insert(code);
-                    }
-                    ABS_Z if !span.rests_centred() => out
-                        .axes
-                        .entry(code)
-                        .or_default()
-                        .push((Control::LeftTrigger, 1)),
-                    ABS_RZ if !span.rests_centred() => out
-                        .axes
-                        .entry(code)
-                        .or_default()
-                        .push((Control::RightTrigger, 1)),
-                    ABS_RX => out
-                        .axes
-                        .entry(code)
-                        .or_default()
-                        .extend([(Control::RightStickLeft, -1), (Control::RightStickRight, 1)]),
-                    ABS_RY => out
-                        .axes
-                        .entry(code)
-                        .or_default()
-                        .extend([(Control::RightStickUp, -1), (Control::RightStickDown, 1)]),
-                    ABS_HAT0X => out
-                        .axes
-                        .entry(code)
-                        .or_default()
-                        .extend([(Control::DpadLeft, -1), (Control::DpadRight, 1)]),
-                    ABS_HAT0Y => out
-                        .axes
-                        .entry(code)
-                        .or_default()
-                        .extend([(Control::DpadUp, -1), (Control::DpadDown, 1)]),
-                    _ => {}
+            for &code in spans.keys() {
+                if code == ABS_X || code == ABS_Y {
+                    out.carried_axes.insert(code);
+                    continue;
+                }
+                let halves = axis_by_convention(code, spans);
+                if !halves.is_empty() {
+                    out.axes.entry(code).or_default().extend_from_slice(halves);
                 }
             }
             return out;
@@ -1286,6 +1276,60 @@ mod tests {
             t.translate(EV_KEY, 0x120, 1).is_empty(),
             "autorepeat is not a new press"
         );
+    }
+
+    /// The Deck's report of an Xbox Wireless Controller and an 8BitDo Ultimate 2 over
+    /// Bluetooth (abs bits 30627): the triggers on BRAKE and GAS, the right stick on Z and RZ.
+    fn bluetooth_xbox() -> (Vec<u16>, BTreeMap<u16, AxisSpan>) {
+        let keys = vec![
+            0x130, 0x131, 0x132, 0x133, 0x134, 0x135, 0x136, 0x137, 0x13A, 0x13B, 0x13C, 0x13D,
+            0x13E,
+        ];
+        let mut spans = BTreeMap::new();
+        for code in [ABS_X, ABS_Y, ABS_Z, ABS_RZ] {
+            spans.insert(code, AxisSpan::new(0, 65535, 32768));
+        }
+        spans.insert(ABS_GAS, AxisSpan::new(0, 1023, 0));
+        spans.insert(ABS_BRAKE, AxisSpan::new(0, 1023, 0));
+        spans.insert(ABS_HAT0X, AxisSpan::new(-1, 1, 0));
+        spans.insert(ABS_HAT0Y, AxisSpan::new(-1, 1, 0));
+        (keys, spans)
+    }
+
+    #[test]
+    fn a_bluetooth_xbox_pads_triggers_and_right_stick_reach_the_clone_with_no_walk() {
+        let (keys, spans) = bluetooth_xbox();
+        let own = own_bindings(&keys, &spans, Faces::Positional);
+        for walk in [BTreeMap::new(), own] {
+            let mut t = Translator::new(&keys, &spans, &walk, &BTreeMap::new(), Faces::Positional);
+            let out = |code| Out {
+                kind: EV_ABS,
+                code,
+                value: 0,
+            };
+            let at = |code, value| Out { value, ..out(code) };
+            assert_eq!(t.translate(EV_ABS, ABS_BRAKE, 1023), [at(ABS_Z, 255)], "LT");
+            assert_eq!(t.translate(EV_ABS, ABS_GAS, 1023), [at(ABS_RZ, 255)], "RT");
+            assert_eq!(t.translate(EV_ABS, ABS_Z, 65535), [at(ABS_RX, STICK_MAX)]);
+            assert_eq!(t.translate(EV_ABS, ABS_RZ, 0), [at(ABS_RY, -STICK_MAX)]);
+            assert_eq!(t.translate(EV_ABS, ABS_X, 65535), [at(ABS_X, STICK_MAX)]);
+        }
+    }
+
+    #[test]
+    fn a_centred_z_beside_a_right_stick_on_rx_ry_drives_nothing() {
+        let mut spans = BTreeMap::new();
+        for code in [ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY] {
+            spans.insert(code, stick());
+        }
+        let mut t = Translator::new(
+            &[],
+            &spans,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Faces::Positional,
+        );
+        assert!(t.translate(EV_ABS, ABS_Z, 255).is_empty());
     }
 
     #[test]

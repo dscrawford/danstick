@@ -3866,3 +3866,24 @@ through a Steam pad reaches the game as a clone, like everything else.
 **Worth generalising.** A filter defined as "the things we took" lets through
 whatever we took by another route. Name what the game should see and hide
 the rest.
+
+## A Bluetooth Xbox pad lost L and R with no walk
+
+Mario Party 4 in Dolphin on the Deck: the Deck's own controls had L and R,
+an Xbox Wireless Controller and an 8BitDo Ultimate 2, both over Bluetooth,
+did not. The 8BitDo had no walk for the GameCube, so its clone ran on the
+kernel's convention. The translator read that convention as xpad's: triggers
+on `ABS_Z`/`ABS_RZ` resting at an end, right stick on `ABS_RX`/`ABS_RY`. Over
+Bluetooth both pads report the HID layout instead (abs bits `30627`): left
+trigger on `ABS_BRAKE`, right on `ABS_GAS`, right stick on a centred `ABS_Z`
+and `ABS_RZ`. Nothing handled GAS or BRAKE, and a centred Z is not a trigger,
+so the clone had no triggers and no right stick.
+
+One table, `axis_by_convention`, now answers for both the clone and the pad's
+own controls. BRAKE and GAS resting at an end are the triggers, and a centred
+Z and RZ are the right stick when the pad has no `ABS_RX`/`ABS_RY`.
+`a_bluetooth_xbox_pads_triggers_and_right_stick_reach_the_clone_with_no_walk`
+fails without it.
+
+**Worth generalising.** "The kernel's convention" is two conventions, xpad's
+and HID's. A pad's own layout says which one it follows.
