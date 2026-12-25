@@ -412,6 +412,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gamecube_walk_files_l_r_and_z_where_dolphin_reads_them() {
+        // Dolphin's SDL input -> the gamepad field behind it (SDLGamepad.h).
+        let field = |input: &str| match input {
+            "`Trigger L`" => "lefttrigger",
+            "`Trigger R`" => "righttrigger",
+            "`Shoulder L`" => "leftshoulder",
+            "`Shoulder R`" => "rightshoulder",
+            other => panic!("{other}"),
+        };
+        let layout = crate::layout::get("gamecube");
+        for (label, key) in [("L", "Triggers/L"), ("R", "Triggers/R"), ("Z", "Buttons/Z")] {
+            let walked = layout
+                .controls
+                .iter()
+                .find(|c| c.label == label)
+                .expect(label);
+            let (_, read) = BINDINGS.iter().find(|(k, _)| *k == key).expect(key);
+            assert_eq!(field(read), walked.canonical.as_str(), "{label}");
+        }
+    }
+
+    #[test]
     fn a_section_is_what_dolphin_itself_wrote() {
         let text = section(1, "SDL/0/danstick Player 1");
         assert!(text.starts_with("[GCPad1]\nDevice = SDL/0/danstick Player 1\n"));
