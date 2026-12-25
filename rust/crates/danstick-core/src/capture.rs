@@ -271,7 +271,8 @@ impl MappingRun {
             };
             let calibrated = span.rest != value;
             let trigger = code == ABS_GAS || code == ABS_BRAKE;
-            if !calibrated && !trigger && !near_middle(*span, value) {
+            let hat = code == ABS_HAT0X || code == ABS_HAT0Y;
+            if !calibrated && !trigger && !hat && !near_middle(*span, value) {
                 self.unsure.insert(code, None);
             }
         }
@@ -1379,6 +1380,23 @@ mod tests {
     fn a_stick_centred_as_the_walk_opens_is_heard_at_once() {
         let mut run = walk_opened_at(ABS_X, span(-32768, 32767, 900), 900);
         assert!(run.feed(Event::abs(ABS_X, -32768), 0.0).advanced());
+    }
+
+    #[test]
+    fn a_dpad_held_as_the_walk_opens_is_heard_again_once_let_go() {
+        let mut run = walk_opened_at(ABS_HAT0X, span(-1, 1, 1), 1)
+            .only(Control::DpadRight)
+            .expect("snes has a d-pad");
+        assert_eq!(
+            run.feed(Event::abs(ABS_HAT0X, 1), 0.0),
+            Outcome::Ignored,
+            "still held"
+        );
+        run.feed(Event::abs(ABS_HAT0X, 0), 0.1);
+        assert!(
+            run.feed(Event::abs(ABS_HAT0X, 1), 0.15).advanced(),
+            "a quick press after letting go was dropped"
+        );
     }
 
     #[test]
