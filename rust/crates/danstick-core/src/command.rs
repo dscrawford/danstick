@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// Every command the socket accepts.
-pub const COMMANDS: [&str; 30] = [
+pub const COMMANDS: [&str; 31] = [
     "begin",
     "reset",
     "accept",
@@ -34,6 +34,7 @@ pub const COMMANDS: [&str; 30] = [
     "port",
     "hold",
     "forget",
+    "bindings",
 ];
 
 /// A parsed command, with its arguments already coerced.
@@ -157,6 +158,11 @@ pub enum Command {
         player: i64,
         scope: String,
         control: Option<String>,
+    },
+    /// Report a seat's inputs per control, under a scope or (empty) the one in play.
+    Bindings {
+        player: i64,
+        scope: Option<String>,
     },
     /// Change how slots are published; a field left out keeps what is in force.
     Slots(crate::slots::Change),
@@ -385,6 +391,10 @@ impl Command {
                 player: number("player", 0)?,
                 scope: label("scope")?,
                 control: Some(text("control")).filter(|control| !control.is_empty()),
+            },
+            "bindings" => Command::Bindings {
+                player: number("player", 0)?,
+                scope: message.get("scope").map(|_| label("scope")).transpose()?,
             },
             other => return Err(Refused::Unknown(other.to_owned())),
         })

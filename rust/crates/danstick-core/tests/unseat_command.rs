@@ -83,8 +83,14 @@ fn map_and_bind_share_an_input_unless_told_to_be_strict() {
 
 #[test]
 fn identity_names_the_mode_and_slots_was_appended_after_it() {
+    let at = |name: &str| {
+        COMMANDS
+            .iter()
+            .position(|c| *c == name)
+            .unwrap_or(COMMANDS.len())
+    };
     assert_eq!(
-        COMMANDS[COMMANDS.len() - 9..],
+        COMMANDS[at("identity")..at("identity") + 9],
         ["identity", "slots", "scope", "focus", "move", "native", "port", "hold", "forget"],
         "commands are only appended"
     );
@@ -325,8 +331,14 @@ fn port_names_a_seat_and_switches_it_on_unless_told_off() {
 
 #[test]
 fn hold_opens_unless_told_to_close() {
+    let at = |name: &str| {
+        COMMANDS
+            .iter()
+            .position(|c| *c == name)
+            .unwrap_or(COMMANDS.len())
+    };
     assert_eq!(
-        COMMANDS[COMMANDS.len() - 2..],
+        COMMANDS[at("hold")..at("hold") + 2],
         ["hold", "forget"],
         "a new command is appended"
     );
@@ -359,6 +371,29 @@ fn seat_pad_names_the_pad_by_its_node() {
         Command::parse(&serde_json::json!({"cmd": "seat_pad", "node": "event9"})),
         Ok(Command::SeatPad {
             node: "event9".into()
+        })
+    );
+}
+
+#[test]
+fn bindings_names_a_player_and_maybe_a_scope() {
+    assert_eq!(
+        COMMANDS.last(),
+        Some(&"bindings"),
+        "a new command is appended"
+    );
+    assert_eq!(
+        Command::parse(&json!({"cmd": "bindings", "player": 2})),
+        Ok(Command::Bindings {
+            player: 2,
+            scope: None
+        })
+    );
+    assert_eq!(
+        Command::parse(&json!({"cmd": "bindings", "player": 1, "scope": "game:dk64"})),
+        Ok(Command::Bindings {
+            player: 1,
+            scope: Some("game:dk64".to_owned())
         })
     );
 }
