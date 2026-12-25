@@ -901,9 +901,9 @@ fn the_gamecube_override_map_is_exactly_the_dolphin_reading() {
             (Control::B, "input_b_btn"),
             (Control::X, "input_x_btn"),
             (Control::Y, "input_y_btn"),
-            (Control::LeftShoulder, "input_l2_btn"),
-            (Control::RightShoulder, "input_r2_btn"),
-            (Control::RightTrigger, "input_r_btn"),
+            (Control::LeftShoulder, "input_r_btn"),
+            (Control::LeftTrigger, "input_l2_btn"),
+            (Control::RightTrigger, "input_r2_btn"),
         ])
     );
 }
@@ -1076,7 +1076,7 @@ fn an_arcade_stick_is_six_buttons_a_stick_and_a_coin_slot() {
 
 #[test]
 fn a_gamecube_pad_has_a_c_stick_a_z_button_and_no_select() {
-    // Z is filed as the right *trigger* and overridden to RetroPad R, because.
+    // L and R are the triggers and Z the left shoulder, as Dolphin reads them; Z is RetroPad R.
     let order = layout::get("gamecube").order();
     assert_eq!(
         order,
@@ -1090,9 +1090,9 @@ fn a_gamecube_pad_has_a_c_stick_a_z_button_and_no_select() {
             Control::DpadDown,
             Control::DpadLeft,
             Control::DpadRight,
-            Control::LeftShoulder,
-            Control::RightShoulder,
+            Control::LeftTrigger,
             Control::RightTrigger,
+            Control::LeftShoulder,
             Control::RightStickUp,
             Control::RightStickDown,
             Control::RightStickLeft,
@@ -1116,7 +1116,7 @@ fn a_gamecube_pad_has_a_c_stick_a_z_button_and_no_select() {
         Some("Control stick up"),
         "in the console's own words, not SDL's"
     );
-    assert!(!order.contains(&Control::LeftTrigger));
+    assert!(!order.contains(&Control::RightShoulder));
 }
 
 #[test]

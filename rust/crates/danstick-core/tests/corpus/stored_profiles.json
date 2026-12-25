@@ -6,6 +6,7 @@
    "json": {
     "axes": {},
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {},
@@ -33,6 +34,7 @@
    "json": {
     "axes": {},
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {},
@@ -57,6 +59,7 @@
    "json": {
     "axes": {},
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {},
@@ -81,6 +84,7 @@
    "json": {
     "axes": {},
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {},
@@ -109,6 +113,7 @@
    "json": {
     "axes": {},
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "n64",
     "layout": "",
     "mappings": {},
@@ -144,6 +149,7 @@
    "json": {
     "axes": {},
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {
@@ -198,6 +204,7 @@
       "value": 0
      }
     },
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {
@@ -259,6 +266,7 @@
    "json": {
     "axes": {},
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {},
@@ -310,6 +318,7 @@
      }
     },
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {},
@@ -371,6 +380,7 @@
    "json": {
     "axes": {},
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {
@@ -439,6 +449,7 @@
    "json": {
     "axes": {},
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {
@@ -503,6 +514,7 @@
       "value": 0
      }
     },
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {
@@ -555,6 +567,7 @@
    "json": {
     "axes": {},
     "buttons": {},
+    "gamecube": "triggers",
     "icon": "",
     "layout": "",
     "mappings": {},

@@ -3887,3 +3887,23 @@ fails without it.
 
 **Worth generalising.** "The kernel's convention" is two conventions, xpad's
 and HID's. A pad's own layout says which one it follows.
+
+## L and R never reached Dolphin from a GameCube walk
+
+GOTG: "L and R buttons are missing for GameCube games" on walked pads and on
+the Deck, which the overlay walks over the game. The gamecube layout filed L
+as `leftshoulder`, R as `rightshoulder` and Z as `righttrigger`, while
+danstick's own Dolphin writer reads L from `Trigger L`, R from `Trigger R`
+and Z from `Shoulder L`. A walked L arrived as Z, R as nothing and Z as R.
+Worse, the walk named no trigger, so the clone's SDL line had none, and
+Dolphin 2609's SDL3 backend only creates the inputs a mapping binds:
+`Trigger L` and `Trigger R` did not exist to press.
+
+The layout now files L and R as the triggers and Z as the left shoulder,
+which is what the writer reads and what an unwalked Xbox pad already sends.
+A profile without `"gamecube": "triggers"` has its gamecube walks renamed on
+load. `the_gamecube_walk_files_l_r_and_z_where_dolphin_reads_them` holds the
+two together.
+
+**Worth generalising.** Two tables that must agree, in two files, agree only
+while a test reads both.

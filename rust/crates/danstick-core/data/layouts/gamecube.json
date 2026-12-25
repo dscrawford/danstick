@@ -88,7 +88,7 @@
       "radius": 0.04
     },
     {
-      "canonical": "leftshoulder",
+      "canonical": "lefttrigger",
       "label": "L",
       "x": 0.26,
       "y": 0.2,
@@ -96,7 +96,7 @@
       "retroarch": "input_l2_btn"
     },
     {
-      "canonical": "rightshoulder",
+      "canonical": "righttrigger",
       "label": "R",
       "x": 0.74,
       "y": 0.2,
@@ -104,7 +104,7 @@
       "retroarch": "input_r2_btn"
     },
     {
-      "canonical": "righttrigger",
+      "canonical": "leftshoulder",
       "label": "Z",
       "x": 0.8,
       "y": 0.24,

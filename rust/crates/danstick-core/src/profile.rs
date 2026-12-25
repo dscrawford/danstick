@@ -279,6 +279,30 @@ impl Profile {
         }
     }
 
+    /// Move GameCube walks from before L and R were filed as the triggers Dolphin reads.
+    fn move_gamecube_shoulders(&mut self) {
+        let moved = |name: &str| {
+            GAMECUBE_MOVES
+                .iter()
+                .find(|(old, _)| *old == name)
+                .map_or(name, |(_, new)| new)
+                .to_owned()
+        };
+        for mapping in self.mappings.values_mut() {
+            if mapping.layout != "gamecube" {
+                continue;
+            }
+            mapping.buttons = std::mem::take(&mut mapping.buttons)
+                .into_iter()
+                .map(|(name, binding)| (moved(&name), binding))
+                .collect();
+            mapping.extra = std::mem::take(&mut mapping.extra)
+                .into_iter()
+                .map(|(name, twins)| (moved(&name), twins))
+                .collect();
+        }
+    }
+
     pub fn to_value(&self) -> Value {
         let universal = self
             .mappings
@@ -314,6 +338,7 @@ impl Profile {
             "layout": universal.layout,
             "buttons": universal.buttons_value(),
             "seeding": SEEDING,
+            "gamecube": GAMECUBE,
         });
         if !self.tuning.is_default() {
             if let Ok(tuning) = serde_json::to_value(&self.tuning) {
@@ -395,12 +420,25 @@ impl Profile {
         if object.get("seeding").and_then(Value::as_str) != Some(SEEDING) {
             profile.unseed_console_copy();
         }
+        if object.get("gamecube").and_then(Value::as_str) != Some(GAMECUBE) {
+            profile.move_gamecube_shoulders();
+        }
         (profile, rejected)
     }
 }
 
 /// Written by every profile whose universal is only ever seeded from a generic walk.
 const SEEDING: &str = "generic";
+
+/// Written by every profile whose GameCube walks file L and R as the triggers.
+const GAMECUBE: &str = "triggers";
+
+/// Old GameCube control name -> the one layouts/gamecube.json files it as now.
+const GAMECUBE_MOVES: [(&str, &str); 3] = [
+    ("leftshoulder", "lefttrigger"),
+    ("rightshoulder", "righttrigger"),
+    ("righttrigger", "leftshoulder"),
+];
 
 /// Whether a walk's controls mean what universal's do: the generic layout, or none recorded.
 fn means_generic(mapping: &Mapping) -> bool {
@@ -844,6 +882,35 @@ mod tests {
         let (read, _) = Profile::from_value(&old);
         assert!(!read.mappings.contains_key(scope::UNIVERSAL), "{read:?}");
         assert!(read.mappings.contains_key("console:gamecube"));
+    }
+
+    #[test]
+    fn an_old_gamecube_walk_moves_l_and_r_onto_the_triggers_dolphin_reads() {
+        let mut old = Profile::default();
+        let mut gamecube = walked("gamecube", "leftshoulder", 4);
+        gamecube.add("rightshoulder", Binding::button(5));
+        gamecube.add("righttrigger", Binding::button(7));
+        gamecube.add("righttrigger", Binding::button(8));
+        old.mappings.insert("console:gamecube".to_owned(), gamecube);
+        old.mappings
+            .insert("console:snes".to_owned(), walked("snes", "leftshoulder", 4));
+        let mut file = old.to_value();
+        file.as_object_mut().map(|file| file.remove("gamecube"));
+        let (read, _) = Profile::from_value(&file);
+        let moved = &read.mappings["console:gamecube"];
+        assert_eq!(moved.all("lefttrigger"), [Binding::button(4)]);
+        assert_eq!(moved.all("righttrigger"), [Binding::button(5)]);
+        assert_eq!(
+            moved.all("leftshoulder"),
+            [Binding::button(7), Binding::button(8)]
+        );
+        assert!(!moved.buttons.contains_key("rightshoulder"));
+        assert_eq!(
+            read.mappings["console:snes"].all("leftshoulder"),
+            [Binding::button(4)]
+        );
+        let (again, _) = Profile::from_value(&read.to_value());
+        assert_eq!(&again.mappings["console:gamecube"], moved, "moved twice");
     }
 
     #[test]
