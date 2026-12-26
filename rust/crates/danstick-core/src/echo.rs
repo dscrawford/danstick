@@ -205,17 +205,59 @@ fn pairs(presses: &[Press]) -> Vec<(usize, usize)> {
         }
     }
     candidates.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(&right.1)));
-    let mut used = vec![false; presses.len()];
-    let mut out = Vec::new();
-    for (_, source, echo) in candidates {
-        if used[source] || used[echo] {
+    let mut echo_of: Vec<Option<usize>> = vec![None; presses.len()];
+    let mut source_of: Vec<Option<usize>> = vec![None; presses.len()];
+    for &(_, source, echo) in &candidates {
+        if echo_of[source].is_none() && source_of[echo].is_none() {
+            echo_of[source] = Some(echo);
+            source_of[echo] = Some(source);
+        }
+    }
+    // Closest first can spend a press on the wrong echo when several pads are
+    // mashed at once, and the echo left over took a seat of its own. Each one
+    // left over gets a source if moving other echoes along makes one free.
+    let mut sources: Vec<Vec<usize>> = vec![Vec::new(); presses.len()];
+    for &(_, source, echo) in &candidates {
+        sources[echo].push(source);
+    }
+    for echo in 0..presses.len() {
+        if source_of[echo].is_none() && !sources[echo].is_empty() {
+            let mut tried = vec![false; presses.len()];
+            rematch(echo, &sources, &mut echo_of, &mut source_of, &mut tried);
+        }
+    }
+    let mut out: Vec<(usize, usize)> = source_of
+        .iter()
+        .enumerate()
+        .filter_map(|(echo, source)| Some(((*source)?, echo)))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// An augmenting path from `echo`: true when it was given a source.
+fn rematch(
+    echo: usize,
+    sources: &[Vec<usize>],
+    echo_of: &mut [Option<usize>],
+    source_of: &mut [Option<usize>],
+    tried: &mut [bool],
+) -> bool {
+    for &source in &sources[echo] {
+        if std::mem::replace(&mut tried[source], true) {
             continue;
         }
-        used[source] = true;
-        used[echo] = true;
-        out.push((source, echo));
+        let free = match echo_of[source] {
+            None => true,
+            Some(other) => rematch(other, sources, echo_of, source_of, tried),
+        };
+        if free {
+            echo_of[source] = Some(echo);
+            source_of[echo] = Some(source);
+            return true;
+        }
     }
-    out
+    false
 }
 
 #[cfg(test)]
@@ -320,6 +362,32 @@ mod tests {
         let found = verdict(&echoes, 0, 1.0, 1.3);
         assert_eq!(found, Verdict::SeatedThroughSteam { player: 1 });
         assert!(!found.may_claim());
+    }
+
+    #[test]
+    fn a_steam_echo_left_over_by_mashing_seated_pads_takes_no_seat() {
+        let one = Origin::Seated {
+            player: 1,
+            steam: false,
+        };
+        let two = Origin::Seated {
+            player: 2,
+            steam: false,
+        };
+        // Each echo lands 40-45 ms after its own press; closest first pairs the
+        // first echo with seat 2's press, which left the second with nobody.
+        let echoes = echoes(&[
+            (one, 0.000),
+            (RAWS_STEAM, 0.045),
+            (two, 0.040),
+            (CLONES_STEAM, 0.080),
+        ]);
+        let left_over = verdict(&echoes, 3, 0.080, 0.3);
+        assert_eq!(left_over, Verdict::SeatedEcho { player: 2 });
+        assert_eq!(
+            verdict(&echoes, 1, 0.045, 0.3),
+            Verdict::SeatedEcho { player: 1 }
+        );
     }
 
     #[test]
