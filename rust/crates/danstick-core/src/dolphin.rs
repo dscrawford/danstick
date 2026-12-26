@@ -17,8 +17,10 @@ pub const SQUARE_GATE: &str = "100.00 141.42 100.00 141.42 100.00 141.42 100.00 
 pub const BINDINGS: [(&str, &str); 22] = [
     ("Buttons/A", "`Button S`"),
     ("Buttons/B", "`Button E`"),
-    ("Buttons/X", "`Button N`"),
-    ("Buttons/Y", "`Button W`"),
+    // X and Y by their letters, where Dolphin's own default swaps them: a pad's
+    // X is the GameCube's X, as a walk asking for X binds it.
+    ("Buttons/X", "`Button W`"),
+    ("Buttons/Y", "`Button N`"),
     ("Buttons/Z", "`Shoulder L`|`Shoulder R`"), // Z on either bumper (triggers are L/R)
     ("Buttons/Start", "`Start`"),
     ("Main Stick/Up", "`Left Y+`|`Pad N`"),
@@ -449,8 +451,8 @@ mod tests {
         for expected in [
             "Buttons/A = `Button S`",
             "Buttons/B = `Button E`",
-            "Buttons/X = `Button N`",
-            "Buttons/Y = `Button W`",
+            "Buttons/X = `Button W`",
+            "Buttons/Y = `Button N`",
             "Buttons/Z = `Shoulder L`|`Shoulder R`",
             "Buttons/Start = `Start`",
             "Main Stick/Up = `Left Y+`|`Pad N`",
