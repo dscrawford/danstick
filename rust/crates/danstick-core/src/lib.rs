@@ -27,6 +27,7 @@ pub mod motion;
 pub mod profile;
 pub mod report;
 pub mod retroarch;
+pub mod rumble;
 pub mod ryujinx;
 pub mod scope;
 pub mod sdl;

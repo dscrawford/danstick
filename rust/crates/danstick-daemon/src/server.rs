@@ -2904,6 +2904,9 @@ impl Server {
         if let Some(republisher) = self.republisher.as_mut() {
             republisher.flush_debounce();
         }
+        for device in self.reserved.values_mut() {
+            clone::answer_unseated(device);
+        }
         self.publish_motion();
         self.step_done("republisher");
         self.republish_if_stale();

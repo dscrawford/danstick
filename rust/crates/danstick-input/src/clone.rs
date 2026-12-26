@@ -7,14 +7,15 @@ use danstick_core::calibration::{AxisCalibration, Declared};
 use danstick_core::dsupad;
 use danstick_core::emit::version_for;
 use danstick_core::profile::Mapping;
+use danstick_core::rumble::{self, Feedback};
 use danstick_core::sdl::AxisSpan;
 use danstick_core::tuning::{Debouncer, Tuning};
 use danstick_core::twins::Twins;
 use danstick_core::xbox;
 use evdev::uinput::{VirtualDevice, VirtualDeviceBuilder};
 use evdev::{
-    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, Device, EventType, FFEffect, InputEvent,
-    InputId, KeyCode, UInputEvent, UinputAbsSetup,
+    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, Device, EventType, FFEffect, FFEffectCode,
+    FFEffectData, InputEvent, InputId, KeyCode, UInputEvent, UinputAbsSetup,
 };
 use log::{info, warn};
 
@@ -269,12 +270,30 @@ impl Source {
         }
     }
 
-    pub fn upload_ff_effect(&mut self, effect: evdev::FFEffectData) -> std::io::Result<FFEffect> {
+    pub fn upload_ff_effect(&mut self, effect: FFEffectData) -> std::io::Result<FFEffect> {
         match self {
             Source::Evdev(device) => device.upload_ff_effect(effect),
             Source::Triton(_) | Source::Deck(_) => {
                 Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
             }
+        }
+    }
+
+    /// The force feedback this source takes, or `None` for a pad that cannot rumble.
+    pub fn feedback(&self) -> Option<Feedback> {
+        match self {
+            Source::Evdev(device) => feedback_of(device),
+            Source::Triton(_) | Source::Deck(_) => None,
+        }
+    }
+
+    /// Pass a gain or autocentre setting on, where the source takes one.
+    pub fn set_ff(&mut self, code: u16, value: i32) -> std::io::Result<()> {
+        match self {
+            Source::Evdev(device) => {
+                device.send_events(&[InputEvent::new(EventType::FORCEFEEDBACK.0, code, value)])
+            }
+            Source::Triton(_) | Source::Deck(_) => Ok(()),
         }
     }
 
@@ -467,7 +486,8 @@ pub struct VirtualPad {
     pub sensor: Option<motion::Sensor>,
     pub dropped: u64,
     pub gone: bool,
-    effects: BTreeMap<i16, FFEffect>,
+    /// The game's effects by the clone's id, each with its copy on the source once made.
+    effects: BTreeMap<i16, Effect>,
     forwarded_any: bool,
     /// Under `IdentityMode::Xbox360`: the source's events onto the 360 layout.
     pub translator: Option<xbox::Translator>,
@@ -475,6 +495,13 @@ pub struct VirtualPad {
     pub twins: Option<Twins>,
     /// The clone's `eventN`, once udev has made it: it is the clone's for as long as it lives.
     node: Option<String>,
+}
+
+/// One effect a game uploaded to a clone.
+#[derive(Debug)]
+struct Effect {
+    data: FFEffectData,
+    on_source: Option<FFEffect>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -545,7 +572,13 @@ pub fn create_on(
             match reserved.take() {
                 // Reuse it: rebuilding would leave the launch's bound device silent.
                 Some(device) => Ok(device),
-                None => build_clone_from(&xbox::KEYS, &xbox_axes(), player, identity),
+                None => build_clone_from(
+                    &xbox::KEYS,
+                    &xbox_axes(),
+                    player,
+                    identity,
+                    rumble::for_clone(source.feedback().as_ref(), true).as_ref(),
+                ),
             },
         )
     } else {
@@ -571,7 +604,11 @@ pub fn create_on(
                     },
                 };
                 let (keys, axes) = source.hid_capabilities().unwrap_or_default();
-                (identity, build_clone_from(&keys, &axes, player, identity))
+                let feedback = rumble::for_clone(source.feedback().as_ref(), false);
+                (
+                    identity,
+                    build_clone_from(&keys, &axes, player, identity, feedback.as_ref()),
+                )
             }
             Source::Evdev(device) => {
                 let identity = Identity::for_source(mode, device, player);
@@ -724,8 +761,75 @@ fn xbox_axes() -> Vec<(u16, AbsInfo)> {
 
 /// A clone for a seat nobody has taken yet, in the 360 layout known before the pad.
 pub fn reserve(player: u32, identity: Identity) -> Result<VirtualDevice, CloneError> {
-    build_clone_from(&xbox::KEYS, &xbox_axes(), player, identity)
-        .map_err(|error| CloneError::Build(player, error))
+    build_clone_from(
+        &xbox::KEYS,
+        &xbox_axes(),
+        player,
+        identity,
+        Some(&rumble::for_reserved()),
+    )
+    .map_err(|error| CloneError::Build(player, error))
+}
+
+/// Answer what a game asks of a seat with no pad behind it: every effect is
+/// taken and nothing plays, so a rumble at an empty seat never waits on uinput.
+pub fn answer_unseated(device: &mut VirtualDevice) {
+    let _ = nonblocking(device);
+    let events: Vec<InputEvent> = match device.fetch_events() {
+        Ok(events) => events.collect(),
+        Err(_) => return,
+    };
+    for event in events {
+        if let evdev::EventSummary::UInput(uinput, code, _) = event.destructure() {
+            match code {
+                evdev::UInputCode::UI_FF_UPLOAD => {
+                    if let Ok(mut upload) = device.process_ff_upload(uinput) {
+                        upload.set_retval(0);
+                    }
+                }
+                evdev::UInputCode::UI_FF_ERASE => {
+                    if let Ok(mut erase) = device.process_ff_erase(uinput) {
+                        erase.set_retval(0);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Make reading a published device's requests return at once when there are none.
+pub fn nonblocking(device: &VirtualDevice) -> std::io::Result<()> {
+    use std::os::fd::AsFd;
+    rustix::fs::fcntl_setfl(device.as_fd(), rustix::fs::OFlags::NONBLOCK).map_err(Into::into)
+}
+
+/// A device's force feedback as it reports it.
+pub fn feedback_of(device: &Device) -> Option<Feedback> {
+    let codes = device
+        .supported_ff()
+        .map(|set| set.iter().map(|code| code.0).collect())
+        .unwrap_or_default();
+    Feedback::of(codes, device.max_ff_effects() as u32)
+}
+
+/// Declare `feedback` on a clone being built; the count is set explicitly,
+/// since uinput would otherwise advertise effects the pad behind it lacks.
+fn with_feedback<'a>(
+    builder: VirtualDeviceBuilder<'a>,
+    feedback: Option<&Feedback>,
+) -> std::io::Result<VirtualDeviceBuilder<'a>> {
+    let Some(feedback) = feedback else {
+        return Ok(builder);
+    };
+    let codes: AttributeSet<FFEffectCode> = feedback
+        .codes
+        .iter()
+        .map(|&code| FFEffectCode(code))
+        .collect();
+    Ok(builder
+        .with_ff(&codes)?
+        .with_ff_effects_max(feedback.max_effects))
 }
 
 /// Release every button and rest every axis of a 360-layout clone, so an
@@ -748,6 +852,7 @@ fn build_clone_from(
     axes: &[(u16, AbsInfo)],
     player: u32,
     identity: Identity,
+    feedback: Option<&Feedback>,
 ) -> std::io::Result<VirtualDevice> {
     with_phys_retry(player, |set_phys| {
         let name = virtual_name(player);
@@ -757,7 +862,7 @@ fn build_clone_from(
             builder =
                 builder.with_absolute_axis(&UinputAbsSetup::new(AbsoluteAxisCode(code), info))?;
         }
-        builder.build()
+        with_feedback(builder, feedback)?.build()
     })
 }
 
@@ -817,12 +922,11 @@ fn assemble(
             builder = builder.with_absolute_axis(&UinputAbsSetup::new(code, info))?;
         }
     }
-    // Mirror source's effect count: default 96 would falsely advertise rumble.
-    if let Some(ff) = source.supported_ff() {
-        builder = builder.with_ff(ff)?;
-        builder = builder.with_ff_effects_max(source.max_ff_effects() as u32);
-    }
-    builder.build()
+    with_feedback(
+        builder,
+        rumble::for_clone(feedback_of(source).as_ref(), false).as_ref(),
+    )?
+    .build()
 }
 
 impl VirtualPad {
@@ -1003,17 +1107,51 @@ impl VirtualPad {
         else {
             return;
         };
-        let virtual_id = upload.effect_id();
-        match self.source.upload_ff_effect(upload.effect()) {
-            Ok(effect) => {
-                self.effects.insert(virtual_id, effect);
-                upload.set_retval(0);
-            }
+        match self.load(upload.effect_id(), upload.effect()) {
+            Ok(()) => upload.set_retval(0),
             Err(error) => {
                 warn!("player {player}: effect upload failed: {error}");
-                upload.set_retval(-1);
+                let errno = error
+                    .raw_os_error()
+                    .unwrap_or(rustix::io::Errno::IO.raw_os_error());
+                upload.set_retval(-errno);
             }
         }
+    }
+
+    /// Keep a game's effect, and make or update its copy on the source.
+    fn load(&mut self, id: i16, data: FFEffectData) -> std::io::Result<()> {
+        // A seat whose pad cannot rumble takes the effect and plays nothing.
+        if self.source.feedback().is_none() {
+            self.effects.insert(
+                id,
+                Effect {
+                    data,
+                    on_source: None,
+                },
+            );
+            return Ok(());
+        }
+        // Updated in place: a fresh upload would stop it mid-play, and fail on a
+        // pad with room for one effect while the old one still holds it.
+        if let Some(Effect {
+            on_source: Some(effect),
+            data: kept,
+        }) = self.effects.get_mut(&id)
+        {
+            effect.update(data)?;
+            *kept = data;
+            return Ok(());
+        }
+        let on_source = self.source.upload_ff_effect(data)?;
+        self.effects.insert(
+            id,
+            Effect {
+                data,
+                on_source: Some(on_source),
+            },
+        );
+        Ok(())
     }
 
     pub fn proxy_erase(&mut self, event: UInputEvent) {
@@ -1029,13 +1167,57 @@ impl VirtualPad {
         erase.set_retval(0);
     }
 
+    /// Start (`count` times) or stop (0) one of the game's effects on the source.
     pub fn play(&mut self, virtual_id: u16, count: i32) {
+        let player = self.player;
         let Some(effect) = self.effects.get_mut(&(virtual_id as i16)) else {
             return;
         };
-        if let Err(error) = effect.play(count) {
-            log::debug!("player {}: rumble write failed: {error}", self.player);
+        if effect.on_source.is_none() {
+            if count == 0 || self.source.feedback().is_none() {
+                return;
+            }
+            match self.source.upload_ff_effect(effect.data) {
+                Ok(made) => effect.on_source = Some(made),
+                Err(error) => {
+                    log::debug!("player {player}: effect could not be made again: {error}");
+                    return;
+                }
+            }
         }
+        if let Some(on_source) = effect.on_source.as_mut() {
+            if let Err(error) = on_source.play(count) {
+                log::debug!("player {player}: rumble write failed: {error}");
+            }
+        }
+    }
+
+    /// A gain or autocentre setting, passed to the source.
+    pub fn set_ff(&mut self, code: u16, value: i32) {
+        if let Err(error) = self.source.set_ff(code, value) {
+            log::debug!(
+                "player {}: ff setting {code:#x} not taken: {error}",
+                self.player
+            );
+        }
+    }
+
+    /// Let go of every effect's copy on the source, keeping the game's own: each
+    /// is made again on its next play, on whatever source is behind the clone then.
+    pub fn forget_source_effects(&mut self) {
+        for effect in self.effects.values_mut() {
+            effect.on_source = None;
+        }
+    }
+
+    /// How many effects the game holds on this clone, and how many are on the source.
+    pub fn effect_counts(&self) -> (usize, usize) {
+        let on_source = self
+            .effects
+            .values()
+            .filter(|effect| effect.on_source.is_some())
+            .count();
+        (self.effects.len(), on_source)
     }
 }
 
