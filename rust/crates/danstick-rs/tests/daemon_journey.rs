@@ -6743,7 +6743,7 @@ fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
             let node = entry["virtual"]["node"]
                 .as_str()
                 .unwrap_or_else(|| panic!("player {player}'s clone node: {entry}"));
-            let mut clone = evdev::Device::open(node).expect("a clone");
+            let clone = evdev::Device::open(node).expect("a clone");
             clone.set_nonblocking(true).expect("nonblocking");
             clone
         })
@@ -6762,7 +6762,7 @@ fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
     // A click is two edges, so every pad changes once per period.
     let period = Duration::from_secs_f64(1.0 / (2.0 * STORM_CPS));
     let edges = (STORM_SECONDS * 2.0 * STORM_CPS) as usize;
-    let mut samples: Vec<Vec<f64>> = vec![Vec::with_capacity(edges); 4];
+    let mut samples: Vec<Vec<f64>> = (0..4).map(|_| Vec::with_capacity(edges)).collect();
     let mut lost = [0usize; 4];
     let start = Instant::now();
     for edge in 0..edges {
