@@ -6692,3 +6692,168 @@ fn a_seat_leaving_leaves_the_other_seats_clones_alone() {
     drop(daemon);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+const STORM: PadId = PadId {
+    name: "DANSTICK RSTESTSTORM a",
+    pid: 0x1110,
+    only: "RSTESTSTORM",
+};
+
+/// Clicks per second on every pad at once: a press and a release each.
+const STORM_CPS: f64 = 20.0;
+const STORM_SECONDS: f64 = 10.0;
+/// A frame at 60 Hz: past this a press lands a frame late.
+const FRAME_MS: f64 = 16.7;
+/// How far apart two players' medians may be before one is being served after the others.
+const STORM_SPREAD_MS: f64 = 1.0;
+
+/// Four seated players clicking 20 times a second each, together, with seating open as it is
+/// over a game: every edge reaches its clone inside a frame, and no player waits on the others.
+///
+///     cargo test -p danstick-rs --test daemon_journey -- --nocapture four_players_clicking
+#[test]
+fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("danstick-storm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+
+    let mut pads = four_pads(STORM);
+    let mut daemon = Daemon::start(&root, STORM);
+    daemon.pump(1.5);
+    for (at, pad) in pads.iter_mut().enumerate() {
+        daemon.seat_by_hold_as(pad, at as u64 + 1);
+    }
+    let added = daemon
+        .wait_for(
+            "controller",
+            |e| e["action"] == "added" && e["roster"].as_array().map(Vec::len) == Some(4),
+            5.0,
+        )
+        .expect("a controller event with all four players");
+    let mut clones: Vec<evdev::Device> = (1..=4u64)
+        .map(|player| {
+            let entry = added["roster"]
+                .as_array()
+                .and_then(|roster| roster.iter().find(|p| p["player"] == player))
+                .unwrap_or_else(|| panic!("player {player} in the roster: {added}"));
+            let node = entry["virtual"]["node"]
+                .as_str()
+                .unwrap_or_else(|| panic!("player {player}'s clone node: {entry}"));
+            let mut clone = evdev::Device::open(node).expect("a clone");
+            clone.set_nonblocking(true).expect("nonblocking");
+            clone
+        })
+        .collect();
+    // Over a game the overlay keeps seating open for anybody who picks a pad up.
+    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 4}));
+    daemon.pump(0.5);
+    for clone in &mut clones {
+        while clone.fetch_events().is_ok_and(|mut e| e.next().is_some()) {}
+    }
+    daemon
+        .sock
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .expect("short reads");
+
+    // A click is two edges, so every pad changes once per period.
+    let period = Duration::from_secs_f64(1.0 / (2.0 * STORM_CPS));
+    let edges = (STORM_SECONDS * 2.0 * STORM_CPS) as usize;
+    let mut samples: Vec<Vec<f64>> = vec![Vec::with_capacity(edges); 4];
+    let mut lost = [0usize; 4];
+    let start = Instant::now();
+    for edge in 0..edges {
+        let due = start + period * edge as u32;
+        while Instant::now() < due {
+            daemon.pump(0.001);
+        }
+        let value = (edge % 2 == 0) as i32;
+        // Rotated each edge so no player is always written, or read, first.
+        let order: Vec<usize> = (0..4).map(|k| (k + edge) % 4).collect();
+        let mut wrote = [Instant::now(); 4];
+        for &at in &order {
+            wrote[at] = Instant::now();
+            pads[at].emit(EventType::KEY.0, FIRST_KEY, value);
+        }
+        let mut seen: [Option<f64>; 4] = [None; 4];
+        let deadline = due + period;
+        while seen.iter().any(Option::is_none) && Instant::now() < deadline {
+            for &at in &order {
+                if seen[at].is_some() {
+                    continue;
+                }
+                if let Ok(events) = clones[at].fetch_events() {
+                    if events
+                        .filter(|e| e.event_type() == EventType::KEY && e.code() == FIRST_KEY)
+                        .any(|e| e.value() == value)
+                    {
+                        seen[at] = Some(wrote[at].elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+            }
+            std::hint::spin_loop();
+        }
+        for at in 0..4 {
+            // An edge not back before the next one is due counts as the whole period.
+            samples[at].push(seen[at].unwrap_or_else(|| {
+                lost[at] += 1;
+                period.as_secs_f64() * 1000.0
+            }));
+        }
+    }
+    let ran = start.elapsed().as_secs_f64();
+    for pad in &mut pads {
+        pad.emit(EventType::KEY.0, FIRST_KEY, 0);
+    }
+    daemon
+        .sock
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("long reads");
+    daemon.pump(0.3);
+
+    let mut medians = Vec::new();
+    let mut report = Vec::new();
+    for (at, sample) in samples.iter_mut().enumerate() {
+        sample.sort_by(f64::total_cmp);
+        let (p50, p95, p99) = (
+            percentile(sample, 0.5),
+            percentile(sample, 0.95),
+            percentile(sample, 0.99),
+        );
+        let max = sample.last().copied().unwrap_or(f64::NAN);
+        medians.push(p50);
+        report.push((at + 1, p50, p95, p99, max));
+        eprintln!(
+            "STORM player {} n={} p50={p50:.3} p95={p95:.3} p99={p99:.3} max={max:.3} ms lost={}",
+            at + 1,
+            sample.len(),
+            lost[at]
+        );
+    }
+    let spread = medians.iter().copied().fold(f64::MIN, f64::max)
+        - medians.iter().copied().fold(f64::MAX, f64::min);
+    eprintln!(
+        "STORM {edges} edges per pad in {ran:.2}s ({:.1} cps each), median spread {spread:.3} ms",
+        edges as f64 / ran / 2.0
+    );
+    assert!(
+        ran < STORM_SECONDS * 1.1,
+        "the harness fell behind: {ran:.2}s for {STORM_SECONDS}s of clicks"
+    );
+    assert_eq!(lost, [0; 4], "edges that never reached a clone, per player");
+    for (player, _, p95, _, _) in &report {
+        assert!(
+            *p95 < FRAME_MS,
+            "player {player}'s p95 is {p95:.3} ms, past a frame: {report:?}"
+        );
+    }
+    assert!(
+        spread <= STORM_SPREAD_MS,
+        "players' medians are {spread:.3} ms apart: {report:?}"
+    );
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&root);
+}
