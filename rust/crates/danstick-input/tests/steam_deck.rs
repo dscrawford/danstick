@@ -195,3 +195,38 @@ fn a_decks_guess_names_its_back_buttons_as_sdl_does() {
         assert_eq!(ours.get(paddle), theirs.get(paddle), "{paddle}");
     }
 }
+
+/// SDL3 4cca338 `steam/controller_structs.h`, `#pragma pack(1)`: report number 0, then
+/// `FeatureReportMsg { uint8 type; uint8 length; MsgSimpleRumbleCmd { uint8 unRumbleType;
+/// uint16 unIntensity; uint16 unLeftMotorSpeed; uint16 unRightMotorSpeed; int8 nLeftGain;
+/// int8 nRightGain; } }`, zero-padded to `HID_FEATURE_REPORT_BYTES + 1`, filled as
+/// `HIDAPI_DriverSteamDeck_RumbleJoystick` fills it.
+fn sdl_deck_rumble(low: u16, high: u16) -> Vec<u8> {
+    let mut buffer = vec![0u8]; // report number
+    buffer.push(0xEB); // header.type = ID_TRIGGER_RUMBLE_CMD
+    buffer.push(0); // header.length, left zero
+    buffer.push(0); // unRumbleType
+    buffer.extend_from_slice(&0u16.to_le_bytes()); // unIntensity = HAPTIC_INTENSITY_SYSTEM
+    buffer.extend_from_slice(&low.to_le_bytes()); // unLeftMotorSpeed
+    buffer.extend_from_slice(&high.to_le_bytes()); // unRightMotorSpeed
+    buffer.push(2); // nLeftGain
+    buffer.push(0); // nRightGain
+    buffer.resize(65, 0);
+    buffer
+}
+
+#[test]
+fn the_rumble_report_is_sdls_byte_for_byte() {
+    for (low, high) in [(0, 0), (0xC000, 0x4000), (0xFFFF, 1), (0x1234, 0xABCD)] {
+        assert_eq!(
+            danstick_input::deck::rumble_report(low, high).to_vec(),
+            sdl_deck_rumble(low, high),
+            "{low:#x} {high:#x}"
+        );
+    }
+    assert_eq!(
+        danstick_input::deck::RUMBLE_RESEND_MS,
+        2000,
+        "SDL_RUMBLE_RESEND_MS"
+    );
+}
