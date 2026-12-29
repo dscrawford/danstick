@@ -1068,8 +1068,8 @@ fn under_the_360_identity_the_clone_is_an_xbox_pad_whatever_the_source() {
 #[test]
 fn a_reserved_seat_is_a_pad_in_the_360_layout_with_a_node_of_its_own() {
     needs_uinput!();
-    let mut device = clone::reserve(3, clone::Identity::XBOX360).expect("a seat can be published");
-    let node = clone::node_of(&mut device).expect("udev makes it a node");
+    let mut seat = clone::reserve(3, clone::Identity::XBOX360).expect("a seat can be published");
+    let node = clone::node_of(&mut seat.device).expect("udev makes it a node");
     // udev's ACL lags the node by a moment; this loop is the test catching up, not a promise.
     let mut opened = None;
     for _ in 0..40 {
@@ -1131,7 +1131,7 @@ fn a_claim_that_cannot_open_its_pad_leaves_the_reserved_seat_alone() {
         reserved.is_some(),
         "the failed claim took the seat's device with it"
     );
-    let node = clone::node_of(reserved.as_mut().expect("still there"));
+    let node = clone::node_of(&mut reserved.as_mut().expect("still there").device);
     assert!(node.is_some(), "the device was left without a node");
 }
 
@@ -1431,8 +1431,8 @@ fn a_pad_that_cannot_rumble_gets_a_clone_that_advertises_none() {
 #[test]
 fn a_reserved_seat_takes_a_games_rumble_and_never_keeps_it_waiting() {
     needs_uinput!();
-    let mut device = clone::reserve(2, clone::Identity::XBOX360).expect("a seat can be published");
-    let node = clone::node_of(&mut device).expect("udev makes it a node");
+    let mut seat = clone::reserve(2, clone::Identity::XBOX360).expect("a seat can be published");
+    let node = clone::node_of(&mut seat.device).expect("udev makes it a node");
     let game = open_as_a_game(&node);
     assert!(game
         .supported_ff()
@@ -1451,11 +1451,152 @@ fn a_reserved_seat_takes_a_games_rumble_and_never_keeps_it_waiting() {
             std::time::Instant::now() < deadline,
             "the game is waiting on an empty seat"
         );
-        clone::answer_unseated(&mut device);
+        seat.answer();
         std::thread::sleep(Duration::from_millis(5));
     }
     playing
         .join()
         .expect("thread")
         .expect("the seat took the effect");
+}
+
+/// Upload `effects` to an empty seat, as a game launched before its pad would.
+fn upload_to_an_empty_seat(
+    seat: &mut clone::Reserved,
+    effects: Vec<evdev::FFEffectData>,
+) -> (Device, Vec<evdev::FFEffect>) {
+    let node = clone::node_of(&mut seat.device).expect("udev makes it a node");
+    let game = open_as_a_game(&node);
+    let uploading = std::thread::spawn(move || {
+        let mut game = game;
+        let made: Vec<evdev::FFEffect> = effects
+            .into_iter()
+            .map(|data| game.upload_ff_effect(data).expect("the seat takes it"))
+            .collect();
+        (game, made)
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !uploading.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the game is waiting on an empty seat"
+        );
+        seat.answer();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    uploading.join().expect("thread")
+}
+
+/// Seat the pad `found` at `seat`, as a claim under GOTG's fixed seats does.
+fn sit_down(found: &pad::Pad, seat: clone::Reserved) -> republish::Republisher {
+    let mut reserved = Some(seat);
+    let vpad = clone::create_on(
+        found,
+        1,
+        clone::IdentityMode::Xbox360Numbered,
+        &BTreeMap::new(),
+        Default::default(),
+        false,
+        &Default::default(),
+        &BTreeMap::new(),
+        &mut reserved,
+    )
+    .expect("the pad takes the seat");
+    assert!(reserved.is_none(), "the seat's device was not reused");
+    clone::nonblocking(&vpad.clone).expect("non-blocking");
+    republish::Republisher::new(vec![vpad])
+}
+
+#[test]
+fn an_effect_given_to_an_empty_seat_plays_on_the_pad_that_takes_it() {
+    needs_uinput!();
+    let mut seat = clone::reserve(1, clone::Identity::XBOX360).expect("a seat can be published");
+    let (game, mut effects) = upload_to_an_empty_seat(&mut seat, vec![rumble(0xA000, 0x2000, 300)]);
+    assert_eq!(seat.effect_count(), 1, "the seat let the effect go");
+    let (found, asked, stop) = spawn_rumbling_source(16);
+    let mut republisher = sit_down(&found, seat);
+    assert_eq!(
+        republisher.pads[0].effect_counts(),
+        (1, 0),
+        "kept, not yet on the pad"
+    );
+
+    let effect = effects.pop().expect("one effect");
+    while_republishing(&mut republisher, move || {
+        let mut effect = effect;
+        effect.play(1).expect("play");
+        std::thread::sleep(Duration::from_millis(50));
+        (game, effect)
+    });
+    let Asked::Upload {
+        id,
+        strong,
+        weak,
+        length,
+    } = next_asked(&asked)
+    else {
+        panic!("the pad was not given the effect");
+    };
+    assert_eq!((strong, weak, length), (0xA000, 0x2000, 300));
+    assert_eq!(
+        next_asked(&asked),
+        Asked::Play {
+            id: id as u16,
+            count: 1
+        }
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    republisher.close();
+}
+
+#[test]
+fn a_pad_with_fewer_slots_than_its_seat_still_plays_each_effect() {
+    needs_uinput!();
+    // The seat advertises xpad's 16; this pad holds one.
+    let mut seat = clone::reserve(1, clone::Identity::XBOX360).expect("a seat can be published");
+    let (game, effects) = upload_to_an_empty_seat(
+        &mut seat,
+        vec![rumble(0x1111, 0, 100), rumble(0x2222, 0, 100)],
+    );
+    let (found, asked, stop) = spawn_rumbling_source(1);
+    let mut republisher = sit_down(&found, seat);
+
+    let (game, effects) = while_republishing(&mut republisher, move || {
+        let mut game = game;
+        let mut effects = effects;
+        // A third upload once seated: the pad's one slot is free, so it lands there.
+        effects.push(
+            game.upload_ff_effect(rumble(0x3333, 0, 100))
+                .expect("taken"),
+        );
+        (game, effects)
+    });
+    assert!(matches!(
+        next_asked(&asked),
+        Asked::Upload { strong: 0x3333, .. }
+    ));
+    let _kept = while_republishing(&mut republisher, move || {
+        let mut effects = effects;
+        for effect in effects.iter_mut().take(2) {
+            effect.play(1).expect("play");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        (game, effects)
+    });
+    let mut played = Vec::new();
+    let mut last_upload = 0;
+    while let Ok(asked) = asked.recv_timeout(Duration::from_millis(500)) {
+        match asked {
+            Asked::Upload { strong, .. } => last_upload = strong,
+            Asked::Play { count: 1, .. } => played.push(last_upload),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        played,
+        vec![0x1111, 0x2222],
+        "each play took the pad's one slot in turn"
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    republisher.close();
 }

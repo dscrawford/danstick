@@ -548,7 +548,7 @@ pub fn create_on(
     grab: bool,
     mapping: &Mapping,
     faces: &BTreeMap<danstick_core::Control, danstick_core::Control>,
-    reserved: &mut Option<VirtualDevice>,
+    reserved: &mut Option<Reserved>,
 ) -> Result<VirtualPad, CloneError> {
     // Taken only once there is a pad to feed it, or a drop here silences a port a game bound.
     let source = open_source(pad, grab)?;
@@ -556,6 +556,7 @@ pub fn create_on(
     let extras = mapping.resolved_extra();
     let mut translator = None;
     let mut twins = None;
+    let mut kept = BTreeMap::new();
     let (identity, clone) = if let Some(identity) = mode.xbox_identity(player) {
         let (keys, _) = source.capabilities();
         let mut translating = xbox::Translator::new(
@@ -571,7 +572,11 @@ pub fn create_on(
             identity,
             match reserved.take() {
                 // Reuse it: rebuilding would leave the launch's bound device silent.
-                Some(device) => Ok(device),
+                // The game's effects come with it, made on the pad at their next play.
+                Some(Reserved { device, effects }) => {
+                    kept = effects;
+                    Ok(device)
+                }
                 None => build_clone_from(
                     &xbox::KEYS,
                     &xbox_axes(),
@@ -670,7 +675,18 @@ pub fn create_on(
         sensor,
         dropped: 0,
         gone: false,
-        effects: BTreeMap::new(),
+        effects: kept
+            .into_iter()
+            .map(|(id, data)| {
+                (
+                    id,
+                    Effect {
+                        data,
+                        on_source: None,
+                    },
+                )
+            })
+            .collect(),
         forwarded_any: false,
         translator,
         twins,
@@ -727,7 +743,7 @@ fn first_event_node(device: &mut VirtualDevice) -> Option<String> {
 
 /// Every device's node, waited for together: udev makes them at about the same
 /// time, so one wait finds them all in the time the slowest one takes.
-pub fn nodes_of(devices: &mut BTreeMap<u32, VirtualDevice>) -> BTreeMap<u32, String> {
+pub fn nodes_of(devices: &mut BTreeMap<u32, Reserved>) -> BTreeMap<u32, String> {
     let mut found: BTreeMap<u32, String> = BTreeMap::new();
     for attempt in 0..50 {
         if attempt > 0 {
@@ -737,7 +753,7 @@ pub fn nodes_of(devices: &mut BTreeMap<u32, VirtualDevice>) -> BTreeMap<u32, Str
             if found.contains_key(player) {
                 continue;
             }
-            if let Some(node) = first_event_node(device) {
+            if let Some(node) = first_event_node(&mut device.device) {
                 found.insert(*player, node);
             }
         }
@@ -759,8 +775,51 @@ fn xbox_axes() -> Vec<(u16, AbsInfo)> {
         .collect()
 }
 
+/// A seat's clone with no pad behind it, and the effects a game gave it meanwhile.
+#[derive(Debug)]
+pub struct Reserved {
+    pub device: VirtualDevice,
+    effects: BTreeMap<i16, FFEffectData>,
+}
+
+impl Reserved {
+    /// Answer what a game asks of the empty seat: every effect is taken and kept
+    /// for the pad that sits down, nothing plays, and the game never waits on uinput.
+    pub fn answer(&mut self) {
+        let _ = nonblocking(&self.device);
+        let events: Vec<InputEvent> = match self.device.fetch_events() {
+            Ok(events) => events.collect(),
+            Err(_) => return,
+        };
+        for event in events {
+            if let evdev::EventSummary::UInput(uinput, code, _) = event.destructure() {
+                match code {
+                    evdev::UInputCode::UI_FF_UPLOAD => {
+                        if let Ok(mut upload) = self.device.process_ff_upload(uinput) {
+                            self.effects.insert(upload.effect_id(), upload.effect());
+                            upload.set_retval(0);
+                        }
+                    }
+                    evdev::UInputCode::UI_FF_ERASE => {
+                        if let Ok(mut erase) = self.device.process_ff_erase(uinput) {
+                            self.effects.remove(&(erase.effect_id() as i16));
+                            erase.set_retval(0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// How many effects the game holds on the empty seat.
+    pub fn effect_count(&self) -> usize {
+        self.effects.len()
+    }
+}
+
 /// A clone for a seat nobody has taken yet, in the 360 layout known before the pad.
-pub fn reserve(player: u32, identity: Identity) -> Result<VirtualDevice, CloneError> {
+pub fn reserve(player: u32, identity: Identity) -> Result<Reserved, CloneError> {
     build_clone_from(
         &xbox::KEYS,
         &xbox_axes(),
@@ -768,34 +827,11 @@ pub fn reserve(player: u32, identity: Identity) -> Result<VirtualDevice, CloneEr
         identity,
         Some(&rumble::for_reserved()),
     )
+    .map(|device| Reserved {
+        device,
+        effects: BTreeMap::new(),
+    })
     .map_err(|error| CloneError::Build(player, error))
-}
-
-/// Answer what a game asks of a seat with no pad behind it: every effect is
-/// taken and nothing plays, so a rumble at an empty seat never waits on uinput.
-pub fn answer_unseated(device: &mut VirtualDevice) {
-    let _ = nonblocking(device);
-    let events: Vec<InputEvent> = match device.fetch_events() {
-        Ok(events) => events.collect(),
-        Err(_) => return,
-    };
-    for event in events {
-        if let evdev::EventSummary::UInput(uinput, code, _) = event.destructure() {
-            match code {
-                evdev::UInputCode::UI_FF_UPLOAD => {
-                    if let Ok(mut upload) = device.process_ff_upload(uinput) {
-                        upload.set_retval(0);
-                    }
-                }
-                evdev::UInputCode::UI_FF_ERASE => {
-                    if let Ok(mut erase) = device.process_ff_erase(uinput) {
-                        erase.set_retval(0);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
 }
 
 /// Make reading a published device's requests return at once when there are none.
@@ -938,8 +974,16 @@ impl VirtualPad {
     }
 
     /// Give up the pad and keep the clone, for a slot that outlives its player.
-    pub fn into_clone(self) -> VirtualDevice {
-        self.clone
+    /// Back to an empty seat, keeping the effects the game gave the clone.
+    pub fn into_reserved(self) -> Reserved {
+        Reserved {
+            device: self.clone,
+            effects: self
+                .effects
+                .into_iter()
+                .map(|(id, effect)| (id, effect.data))
+                .collect(),
+        }
     }
 
     pub fn name(&self) -> String {
@@ -1143,14 +1187,13 @@ impl VirtualPad {
             *kept = data;
             return Ok(());
         }
-        let on_source = self.source.upload_ff_effect(data)?;
-        self.effects.insert(
-            id,
-            Effect {
-                data,
-                on_source: Some(on_source),
-            },
-        );
+        let on_source = match self.source.upload_ff_effect(data) {
+            Ok(made) => Some(made),
+            // Fewer slots on the pad than the clone advertises: made at its play instead.
+            Err(error) if no_room(&error) => None,
+            Err(error) => return Err(error),
+        };
+        self.effects.insert(id, Effect { data, on_source });
         Ok(())
     }
 
@@ -1177,14 +1220,32 @@ impl VirtualPad {
             if count == 0 || self.source.feedback().is_none() {
                 return;
             }
-            match self.source.upload_ff_effect(effect.data) {
-                Ok(made) => effect.on_source = Some(made),
+            let data = effect.data;
+            let made = match self.source.upload_ff_effect(data) {
+                Err(error) if no_room(&error) => {
+                    // The pad is full: the effect being played takes the others' slots.
+                    for other in self.effects.values_mut() {
+                        other.on_source = None;
+                    }
+                    self.source.upload_ff_effect(data)
+                }
+                made => made,
+            };
+            match made {
+                Ok(made) => {
+                    if let Some(effect) = self.effects.get_mut(&(virtual_id as i16)) {
+                        effect.on_source = Some(made);
+                    }
+                }
                 Err(error) => {
                     log::debug!("player {player}: effect could not be made again: {error}");
                     return;
                 }
             }
         }
+        let Some(effect) = self.effects.get_mut(&(virtual_id as i16)) else {
+            return;
+        };
         if let Some(on_source) = effect.on_source.as_mut() {
             if let Err(error) = on_source.play(count) {
                 log::debug!("player {player}: rumble write failed: {error}");
@@ -1219,6 +1280,11 @@ impl VirtualPad {
             .count();
         (self.effects.len(), on_source)
     }
+}
+
+/// The kernel's answer to an upload once every one of the device's effect slots is taken.
+fn no_room(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(rustix::io::Errno::NOSPC.raw_os_error())
 }
 
 pub fn capabilities(source: &Device) -> (Vec<u16>, Vec<u16>) {
