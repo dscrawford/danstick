@@ -181,7 +181,7 @@ danstick writes turns the emulator's rumble on for the seat's clone:
 | ares | `Rumble:` bound to the pad's first button, `<guid>/0/3/0` | `desktop-ui/input/input.cpp`: `InputRumble::bind` takes any joypad button and `InputRumble::rumble` rumbles that binding's whole device |
 | Ryujinx | `rumble.enable_rumble: true`, strong and weak at 1.0 | `Ryujinx.Common/Configuration/Hid/Controller/RumbleConfigController.cs` (`EnableRumble`, `StrongRumble`, `WeakRumble`); `Ryujinx.Input/HLE/NpadController.cs` rumbles only when `Rumble.EnableRumble` is set |
 | Cemu | `<rumble>1</rumble>` on the `SDLController`; 0 on the DSU and keyboard controllers | `src/input/InputManager.cpp` reads `<rumble>` as a float; `src/input/api/SDL/SDLController.cpp` `start_rumble` does nothing at 0 and rumbles at that strength otherwise |
-| Dolphin | not yet | |
+| Dolphin | ``Rumble/Motor = `Motor` `` in each clone's `[GCPadN]` and `[WiimoteN]`; none for the keyboard | `Source/Core/Core/HW/GCPadEmu.cpp` and `WiimoteEmu/WiimoteEmu.cpp` name the group `Rumble` and its output `Motor`; `InputCommon/ControllerInterface/SDL/SDLGamepad.cpp` names its `CombinedMotor` output, both motors at once, `Motor` |
 
 Cemu's rumble is a strength, not the game's waveform: SDLController turns
 both motors on at `rumble × 0xFFFF` while the game asks and off when it stops.

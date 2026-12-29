@@ -43,6 +43,9 @@ pub const BINDINGS: [(&str, &str); 22] = [
 
 pub const DPAD_REST: [(&str, &str); 2] = [("D-Pad/Left", "`Pad W`"), ("D-Pad/Right", "`Pad E`")];
 
+/// A clone's rumble: SDLGamepad's `CombinedMotor`, named `Motor`, drives both motors.
+pub const RUMBLE: (&str, &str) = ("Rumble/Motor", "`Motor`");
+
 /// Dolphin's own default device on X11: the highest-priority one it finds.
 pub const KEYBOARD_DEVICE: &str = "XInput2/0/Virtual core pointer";
 
@@ -189,7 +192,10 @@ pub fn wiimote_sections(
                 wiimote_section(
                     port,
                     &device(&name_for(port)),
-                    WIIMOTE_BINDINGS.iter().chain(WIIMOTE_NUNCHUK.iter()),
+                    WIIMOTE_BINDINGS
+                        .iter()
+                        .chain(WIIMOTE_NUNCHUK.iter())
+                        .chain(std::iter::once(&RUMBLE)),
                 )
             } else if keyboard == Some(port) {
                 let mut section =
@@ -246,7 +252,11 @@ pub fn device(name: &str) -> String {
 /// One `[GCPadN]` section, ending in a newline.
 pub fn section(port: u32, device_line: &str) -> String {
     let mut out = format!("[GCPad{port}]\nDevice = {device_line}\n");
-    for (key, value) in BINDINGS.iter().chain(DPAD_REST.iter()) {
+    for (key, value) in BINDINGS
+        .iter()
+        .chain(DPAD_REST.iter())
+        .chain(std::iter::once(&RUMBLE))
+    {
         out.push_str(&format!("{key} = {value}\n"));
     }
     out
@@ -442,6 +452,50 @@ mod tests {
                 "{label}: {read}"
             );
         }
+    }
+
+    #[test]
+    fn a_clones_pad_and_remote_rumble_through_sdls_combined_motor() {
+        let expected = "[GCPad2]\n\
+            Device = SDL/0/danstick Player 2\n\
+            Buttons/A = `Button S`\n\
+            Buttons/B = `Button E`\n\
+            Buttons/X = `Button W`\n\
+            Buttons/Y = `Button N`\n\
+            Buttons/Z = `Shoulder L`|`Shoulder R`\n\
+            Buttons/Start = `Start`\n\
+            Main Stick/Up = `Left Y+`|`Pad N`\n\
+            Main Stick/Down = `Left Y-`|`Pad S`\n\
+            Main Stick/Left = `Left X-`|`Pad W`\n\
+            Main Stick/Right = `Left X+`|`Pad E`\n\
+            Main Stick/Calibration = 100.00 100.00 100.00 100.00 100.00 100.00 100.00 100.00\n\
+            C-Stick/Up = `Right Y+`\n\
+            C-Stick/Down = `Right Y-`\n\
+            C-Stick/Left = `Right X-`\n\
+            C-Stick/Right = `Right X+`\n\
+            C-Stick/Calibration = 100.00 100.00 100.00 100.00 100.00 100.00 100.00 100.00\n\
+            Triggers/L = `Trigger L`\n\
+            Triggers/R = `Trigger R`\n\
+            Triggers/L-Analog = `Trigger L`\n\
+            Triggers/R-Analog = `Trigger R`\n\
+            D-Pad/Up = `Pad N`\n\
+            D-Pad/Down = `Pad S`\n\
+            D-Pad/Left = `Pad W`\n\
+            D-Pad/Right = `Pad E`\n\
+            Rumble/Motor = `Motor`\n";
+        assert_eq!(section(2, "SDL/0/danstick Player 2"), expected);
+
+        let remotes = wiimote_sections(&[1], None, |port| format!("danstick Player {port}"));
+        let (pad, rest) = remotes.split_at(remotes.find("[Wiimote2]").expect("remote 2"));
+        assert!(
+            pad.ends_with("Nunchuk/Buttons/Z = `Trigger L`\nRumble/Motor = `Motor`\n"),
+            "{pad}"
+        );
+        assert!(
+            !rest.contains("Rumble/"),
+            "the keyboard's and empty remotes rumble nothing: {rest}"
+        );
+        assert!(!keyboard_section(1).contains("Rumble/"));
     }
 
     #[test]
