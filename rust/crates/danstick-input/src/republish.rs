@@ -380,6 +380,13 @@ impl Republisher {
         }
     }
 
+    /// Switch rumble off on the seats in `off` and on everywhere else.
+    pub fn set_rumble_off(&mut self, off: &std::collections::BTreeSet<u32>) {
+        for vpad in &mut self.pads {
+            vpad.set_rumble(!off.contains(&vpad.player));
+        }
+    }
+
     /// Keep the motors of every pad danstick drives itself running, and stop them on time.
     pub fn tick_rumble(&mut self) {
         let now_ms = self.now_ms();

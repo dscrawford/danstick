@@ -1600,3 +1600,74 @@ fn a_pad_with_fewer_slots_than_its_seat_still_plays_each_effect() {
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     republisher.close();
 }
+
+#[test]
+fn a_seat_with_rumble_off_keeps_the_games_effects_and_plays_none() {
+    needs_uinput!();
+    let (found, asked, stop) = spawn_rumbling_source(4);
+    let mut vpad = clone_of(&found, 1);
+    clone::nonblocking(&vpad.clone).expect("non-blocking");
+    let game = open_as_a_game(&vpad.node().expect("the clone's node"));
+    let mut republisher = republish::Republisher::new(vec![vpad]);
+    let off = std::collections::BTreeSet::from([1]);
+    let (game, mut effect) = while_republishing(&mut republisher, move || {
+        let mut game = game;
+        let mut effect = game
+            .upload_ff_effect(rumble(0xC000, 0x4000, 0))
+            .expect("the clone takes an effect");
+        effect.play(1).expect("play");
+        std::thread::sleep(Duration::from_millis(50));
+        (game, effect)
+    });
+    let Asked::Upload { id: on_source, .. } = next_asked(&asked) else {
+        panic!("not an upload");
+    };
+    let playing = Asked::Play {
+        id: on_source as u16,
+        count: 1,
+    };
+    assert_eq!(next_asked(&asked), playing);
+
+    republisher.set_rumble_off(&off);
+    assert_eq!(
+        next_asked(&asked),
+        Asked::Play {
+            id: on_source as u16,
+            count: 0
+        },
+        "switching off stops what plays"
+    );
+    effect = while_republishing(&mut republisher, move || {
+        effect
+            .update(rumble(0xFFFF, 0xFFFF, 0))
+            .expect("an off seat still takes an effect");
+        effect.play(1).expect("an off seat still takes a play");
+        std::thread::sleep(Duration::from_millis(50));
+        effect
+    });
+    while let Ok(heard) = asked.recv_timeout(Duration::from_millis(300)) {
+        assert!(
+            !matches!(heard, Asked::Play { count, .. } if count != 0),
+            "an off seat played {heard:?}"
+        );
+    }
+    assert_eq!(
+        republisher.pads[0].effect_counts().0,
+        1,
+        "the effect is kept"
+    );
+
+    republisher.set_rumble_off(&Default::default());
+    effect = while_republishing(&mut republisher, move || {
+        effect.play(1).expect("play");
+        std::thread::sleep(Duration::from_millis(50));
+        effect
+    });
+    assert_eq!(next_asked(&asked), playing, "on again, a play plays");
+    while_republishing(&mut republisher, move || {
+        drop(effect);
+        drop(game);
+    });
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    republisher.close();
+}

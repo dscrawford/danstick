@@ -6692,3 +6692,71 @@ fn a_seat_leaving_leaves_the_other_seats_clones_alone() {
     drop(daemon);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+const RUMBLE_SWITCH: PadId = PadId {
+    name: "DANSTICK RSTESTRUMBLE",
+    pid: 0x1101,
+    only: "RSTESTRUMBLE",
+};
+
+/// A seat's rumble switch belongs to the seat: neither the connection that
+/// set it going nor its pad leaving switches it back on.
+#[test]
+fn a_seats_rumble_switch_outlives_its_connection_and_its_pad() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("danstick-rumble-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let (mut daemon, _pads, _slots) = two_seated(&root, RUMBLE_SWITCH, &[]);
+    let off = |state: &Value| state["rumble_off"] == serde_json::json!([2]);
+
+    daemon.events.clear();
+    let overlay = ask_on_a_connection(
+        &daemon,
+        serde_json::json!({"cmd": "rumble", "player": 2, "on": false}),
+        off,
+    );
+    daemon
+        .wait_for("state", off, 5.0)
+        .expect("seat 2's rumble never went off");
+    drop(overlay);
+    daemon.pump(0.5);
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "status"}));
+    let after = daemon
+        .wait_for("state", |_| true, 5.0)
+        .expect("no state after status");
+    assert!(
+        off(&after),
+        "the overlay's death switched rumble on: {after}"
+    );
+
+    daemon.send(serde_json::json!({"cmd": "unseat", "player": 2}));
+    let unseated = daemon
+        .wait_for(
+            "state",
+            |e| {
+                e["players"]
+                    .as_array()
+                    .is_some_and(|seated| !seated.iter().any(|p| p["player"] == 2))
+            },
+            5.0,
+        )
+        .expect("seat 2 never emptied");
+    assert!(off(&unseated), "an unseat switched rumble on: {unseated}");
+
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "rumble", "player": 9, "on": false}));
+    assert!(
+        daemon.wait_for("error", |_| true, 3.0).is_some(),
+        "seat 9's rumble went off"
+    );
+    daemon.send(serde_json::json!({"cmd": "rumble", "player": 2}));
+    daemon
+        .wait_for("state", |e| e.get("rumble_off").is_none(), 5.0)
+        .expect("seat 2's rumble never came on");
+    let _ = std::fs::remove_dir_all(&root);
+}

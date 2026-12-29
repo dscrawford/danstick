@@ -508,6 +508,8 @@ pub struct VirtualPad {
     effects: BTreeMap<i16, Effect>,
     /// The republisher's clock at the last rumble sent, for a stop sent without one.
     rumble_clock: u64,
+    /// Switched off by the seat's `rumble`: effects are kept and none plays.
+    rumble_off: bool,
     forwarded_any: bool,
     /// Under `IdentityMode::Xbox360`: the source's events onto the 360 layout.
     pub translator: Option<xbox::Translator>,
@@ -708,6 +710,7 @@ pub fn create_on(
             })
             .collect(),
         rumble_clock: 0,
+        rumble_off: false,
         forwarded_any: false,
         translator,
         twins,
@@ -1280,6 +1283,9 @@ impl VirtualPad {
         let Some(effect) = self.effects.get_mut(&id) else {
             return;
         };
+        if self.rumble_off {
+            return;
+        }
         if let Some(driven) = self.source.driven_rumble() {
             // Given again each play: a source that came back has none of the game's effects.
             if let Some(rumble) = rumble_of(&effect.data) {
@@ -1322,6 +1328,25 @@ impl VirtualPad {
         if let Some(on_source) = effect.on_source.as_mut() {
             if let Err(error) = on_source.play(count) {
                 log::debug!("player {player}: rumble write failed: {error}");
+            }
+        }
+    }
+
+    /// Switch the game's rumble on or off for this seat; off stops what is playing now.
+    pub fn set_rumble(&mut self, on: bool) {
+        if self.rumble_off == !on {
+            return;
+        }
+        self.rumble_off = !on;
+        if on {
+            return;
+        }
+        self.still();
+        for effect in self.effects.values_mut() {
+            if let Some(on_source) = effect.on_source.as_mut() {
+                if let Err(error) = on_source.play(0) {
+                    log::debug!("player {}: rumble stop failed: {error}", self.player);
+                }
             }
         }
     }
