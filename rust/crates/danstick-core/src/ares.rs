@@ -255,6 +255,13 @@ pub fn virtual_pad(player: u32, guid: &str, indices: &Indices) -> String {
         let value = assignment(guid, source, indices).unwrap_or_default();
         out.push_str(&format!("  {name}: {value};;\n"));
     }
-    out.push_str("  Rumble: ;;\n");
+    // InputRumble binds a pad by any of its buttons and rumbles that whole pad.
+    let rumble = indices
+        .buttons
+        .values()
+        .min()
+        .map(|button| format!("{guid}/0/{GROUP_BUTTON}/{button}"))
+        .unwrap_or_default();
+    out.push_str(&format!("  Rumble: {rumble};;\n"));
     out
 }

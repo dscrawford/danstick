@@ -170,6 +170,22 @@ A front-end can also seat the keyboard on purpose with `seat_keyboard`
 (`docs/EVENTS.md`), which pins it to a seat of its own ahead of pads seated
 later. The research behind the tables is `docs/KEYBOARD.md`.
 
+## Rumble
+
+Every seat's clone takes the game's force feedback and plays it on the pad
+behind it (`docs/EVENTS.md`, `rumble`, switches a seat off). Each config
+danstick writes turns the emulator's rumble on for the seat's clone:
+
+| | how | where in the emulator's source |
+|---|---|---|
+| ares | `Rumble:` bound to the pad's first button, `<guid>/0/3/0` | `desktop-ui/input/input.cpp`: `InputRumble::bind` takes any joypad button and `InputRumble::rumble` rumbles that binding's whole device |
+| Ryujinx | `rumble.enable_rumble: true`, strong and weak at 1.0 | `Ryujinx.Common/Configuration/Hid/Controller/RumbleConfigController.cs` (`EnableRumble`, `StrongRumble`, `WeakRumble`); `Ryujinx.Input/HLE/NpadController.cs` rumbles only when `Rumble.EnableRumble` is set |
+| Cemu | `<rumble>1</rumble>` on the `SDLController`; 0 on the DSU and keyboard controllers | `src/input/InputManager.cpp` reads `<rumble>` as a float; `src/input/api/SDL/SDLController.cpp` `start_rumble` does nothing at 0 and rumbles at that strength otherwise |
+| Dolphin | not yet | |
+
+Cemu's rumble is a strength, not the game's waveform: SDLController turns
+both motors on at `rumble × 0xFFFF` while the game asks and off when it stops.
+
 ## Motion
 
 danstick serves every seated player's gyro and accelerometer over **DSU**, the
