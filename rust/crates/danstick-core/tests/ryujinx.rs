@@ -96,6 +96,9 @@ fn an_entry_carries_what_ryujinx_needs_to_read_it() {
     ] {
         assert!(entry.get(field).is_some(), "{field} is missing");
     }
+    assert_eq!(entry["rumble"]["enable_rumble"], true);
+    assert_eq!(entry["rumble"]["strong_rumble"], 1.0);
+    assert_eq!(entry["rumble"]["weak_rumble"], 1.0);
 }
 
 #[test]

@@ -186,3 +186,14 @@ fn a_player_beyond_the_four_dsu_slots_gets_no_motion_entry() {
     }
     assert!(cemu::profile(4, "0", "danstick").contains("DSUController"));
 }
+
+#[test]
+fn the_pad_rumbles_at_full_strength_and_motion_and_the_keyboard_do_not() {
+    let xml = cemu::profile(2, GUID, "danstick Player 2");
+    let pad = &xml[..xml.find("DSUController").expect("a motion controller")];
+    assert!(pad.contains("<api>SDLController</api>"), "{xml}");
+    assert!(pad.contains("<rumble>1</rumble>"), "{xml}");
+    let motion = &xml[xml.find("DSUController").expect("motion")..];
+    assert!(motion.contains("<rumble>0</rumble>"), "{xml}");
+    assert!(cemu::keyboard_profile(2).contains("<rumble>0</rumble>"));
+}

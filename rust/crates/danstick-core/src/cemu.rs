@@ -203,9 +203,10 @@ pub fn profile(player: u32, guid: &str, display_name: &str) -> String {
         "\t\t<display_name>{}</display_name>\n",
         escape(display_name)
     ));
+    // InputManager reads <rumble> as SDLController's strength, 0 to 1; 0 never rumbles.
     out.push_str(
         "\t\t<motion>false</motion>\n\
-         \t\t<rumble>0</rumble>\n",
+         \t\t<rumble>1</rumble>\n",
     );
     for group in ["axis", "rotation", "trigger"] {
         out.push_str(&format!(
@@ -387,10 +388,10 @@ fn escape(text: &str) -> String {
 mod tests {
     #[test]
     fn a_guid_cannot_close_the_element_it_is_written_into() {
-        let xml = super::profile(1, "x</uuid><rumble>1", "Pad");
-        assert!(!xml.contains("<rumble>1"), "{xml}");
+        let xml = super::profile(1, "x</uuid><forged>1", "Pad");
+        assert!(!xml.contains("<forged>"), "{xml}");
         assert!(
-            xml.contains("<uuid>0_x&lt;/uuid&gt;&lt;rumble&gt;1</uuid>"),
+            xml.contains("<uuid>0_x&lt;/uuid&gt;&lt;forged&gt;1</uuid>"),
             "{xml}"
         );
     }
