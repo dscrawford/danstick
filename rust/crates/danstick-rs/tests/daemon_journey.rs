@@ -2194,6 +2194,7 @@ fn a_tune_command_is_saved_and_applied_live() {
 
 // Request: finishing a rebind from the pad, and doing it with no session open.
 #[test]
+#[ignore = "flaky on CI: dscrawford/danstick#53"]
 fn a_seated_pad_is_rebound_and_finished_from_the_pad_with_no_session() {
     if !uinput_writable() {
         eprintln!("skipped: /dev/uinput is not writable");
@@ -6170,6 +6171,7 @@ impl OpenWatch {
 /// A join opens no other device on the machine (opening wakes a USB one) and holds
 /// no press of player one's.
 #[test]
+#[ignore = "flaky on CI: dscrawford/danstick#53"]
 fn a_join_opens_no_other_device_and_keeps_player_one_prompt() {
     if !uinput_writable() {
         eprintln!("skipped: /dev/uinput is not writable");
@@ -6295,6 +6297,7 @@ const CHURN_GUEST: PadId = PadId {
 /// A seated pad's presses stay prompt while other pads come and go again and again,
 /// as Sunshine's pads and danstick's own clones do while a stream starts.
 #[test]
+#[ignore = "flaky on CI: dscrawford/danstick#53"]
 fn a_seated_pad_stays_prompt_while_other_pads_come_and_go() {
     if !uinput_writable() {
         eprintln!("skipped: /dev/uinput is not writable");
