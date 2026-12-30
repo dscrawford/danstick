@@ -116,18 +116,21 @@ const DEFAULT_LEFT_STICK: [(&str, &str); 4] = [
     ("input_l_y_minus_axis", "-1"),
 ];
 
+/// A clone's SDL line from its capture; `spans` are its axes, so a trigger reads whole.
 pub fn sdl_line_for(
     player: u32,
     identity: Identity,
     bindings: &BTreeMap<Control, Binding>,
     sticks: Option<&Fields>,
+    spans: Option<&BTreeMap<u16, sdl::AxisSpan>>,
 ) -> String {
-    sdl::mapping_line(
+    sdl::mapping_line_over(
         &virtual_guid(player, identity),
         &virtual_name(player),
         bindings,
         "Linux",
         sticks,
+        spans,
     )
 }
 
