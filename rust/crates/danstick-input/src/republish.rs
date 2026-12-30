@@ -3,6 +3,7 @@
 use std::io::ErrorKind;
 use std::time::Instant;
 
+use danstick_core::rumble;
 use danstick_core::tuning::{Debouncer, Tuning};
 use evdev::{EventType, InputEvent};
 use log::warn;
@@ -88,6 +89,7 @@ impl Republisher {
         };
         vpad.pad = pad;
         vpad.source = source;
+        vpad.forget_source_effects();
         vpad.gone = false;
     }
 
@@ -352,7 +354,7 @@ impl Republisher {
         }
     }
 
-    /// Proxy rumble from a clone back to its physical pad (only evdev sources support EVIOCSFF).
+    /// Proxy rumble from a clone back to its physical pad.
     pub fn feedback(&mut self, index: usize) {
         let Some(vpad) = self.pads.get_mut(index) else {
             return;
@@ -368,9 +370,10 @@ impl Republisher {
                     evdev::UInputCode::UI_FF_ERASE => vpad.proxy_erase(uinput),
                     _ => {}
                 },
-                evdev::EventSummary::ForceFeedback(_, code, value) => {
-                    vpad.play(code.0, value);
-                }
+                evdev::EventSummary::ForceFeedback(_, code, value) => match code.0 {
+                    rumble::FF_GAIN | rumble::FF_AUTOCENTER => vpad.set_ff(code.0, value),
+                    id => vpad.play(id, value),
+                },
                 _ => {}
             }
         }
@@ -394,12 +397,12 @@ impl Republisher {
 
     /// Close, and hand back each player's clone with nothing held on it, so a
     /// slot can stay at its node and go quiet.
-    pub fn into_clones(mut self) -> Vec<(u32, evdev::uinput::VirtualDevice)> {
+    pub fn into_clones(mut self) -> Vec<(u32, crate::clone::Reserved)> {
         self.release_all();
         self.close();
         self.pads
             .into_iter()
-            .map(|vpad| (vpad.player, vpad.into_clone()))
+            .map(|vpad| (vpad.player, vpad.into_reserved()))
             .collect()
     }
 }

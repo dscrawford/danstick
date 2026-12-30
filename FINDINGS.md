@@ -242,7 +242,9 @@ the source, so a non-rumbling pad reports 0.
 
 Consequence for testing: none of the pads measured in this session support
 force feedback, so the FF proxying path in `Republisher._proxy_upload` remains
-unexercised. It needs a pad that actually rumbles.
+unexercised. It needs a pad that actually rumbles. *(Since then: a uinput pad
+with `FF_RUMBLE` stands in for one; see "No game under GOTG could rumble a
+pad" below.)*
 
 ## The override was leaking into retroarch.cfg, and silence was not neutral
 
@@ -3937,3 +3939,38 @@ A calibrated axis keeps its centre, and the existing disarm still applies.
 
 **Worth generalising.** Where an input sits at one instant is not where it
 rests; the overlay's own navigation guarantees the instant is a bad one.
+
+## No game under GOTG could rumble a pad
+
+GOTG asked for rumble on every game. The FF proxy in `clone.rs` had never met
+a pad that rumbles (see "uinput advertises force feedback it does not have"),
+and reading it for that found three faults before any test ran:
+
+- **A 360 clone advertised no force feedback.** GOTG runs `DANSTICK_SLOTS=fixed`,
+  which makes every clone `xbox360-numbered`. That clone and a reserved seat
+  were built from `xbox::KEYS` alone. No game under GOTG could rumble any pad.
+- **A re-upload replaced the effect instead of updating it.** A game that
+  changes a playing effect's magnitudes uploads it again under the same id.
+  The proxy made a new effect on the source and dropped the old one. That
+  stopped the rumble mid-play. On a pad with room for one effect, the new
+  upload failed outright, because the old effect still held the slot.
+- **A reserved seat never answered.** Nothing reads a reserved seat's uinput
+  fd. A game's upload there waits on uinput's own timeout of about 30 s.
+
+Now a mirror clone takes the source's feedback whole. A 360 clone takes only
+`FF_RUMBLE`, with the source's effect count. A pad with none gets a clone with
+none (`danstick_core::rumble::for_clone`). A reserved seat exists before its
+pad is known, so it advertises a 360 pad's rumble (16 effects, as xpad does).
+The tick answers its uploads, and a seat whose pad cannot rumble takes an
+effect and plays nothing. An effect keeps the game's data, so it is made
+again on the next play after its pad comes back as a new source.
+
+`real_devices.rs` makes a uinput pad with `FF_RUMBLE` and a thread acting as
+its driver. Under both identities, it checks that a game's upload, play,
+update and erase on the clone reach that pad with the strong and weak
+magnitudes and the length intact. The update lands on the same effect id.
+
+**Worth generalising.** A path that has never run is not a feature. The test
+that would have run it needed no hardware, only a uinput device acting as the
+driver.
+

@@ -146,7 +146,7 @@ pub struct Server {
     /// Each player's files as last written, reused only when somebody joins.
     publish_cache: publish::Cache,
     /// Clones for seats nobody has taken, so a later join reaches an already-bound node.
-    reserved: BTreeMap<u32, evdev::uinput::VirtualDevice>,
+    reserved: BTreeMap<u32, clone::Reserved>,
     /// Each reserved seat's node, remembered because finding it waits on udev.
     reserved_nodes: BTreeMap<u32, String>,
     mode: IdentityMode,
@@ -1277,14 +1277,14 @@ impl Server {
         }
         // A fixed slot's clone outlives its pad: back to waiting, quiet, at its node.
         let standing = self.slot_policy.standing();
-        let mut kept: BTreeMap<u32, evdev::uinput::VirtualDevice> = BTreeMap::new();
+        let mut kept: BTreeMap<u32, clone::Reserved> = BTreeMap::new();
         for vpad in gone {
             let player = vpad.player;
             if player > standing {
                 continue;
             }
-            let mut device = vpad.into_clone();
-            if let Err(error) = clone::quiet(&mut device) {
+            let mut device = vpad.into_reserved();
+            if let Err(error) = clone::quiet(&mut device.device) {
                 warn!("slot {player}: could not quiet its clone: {error}");
             }
             kept.insert(player, device);
@@ -2904,6 +2904,9 @@ impl Server {
         if let Some(republisher) = self.republisher.as_mut() {
             republisher.flush_debounce();
         }
+        for device in self.reserved.values_mut() {
+            device.answer();
+        }
         self.publish_motion();
         self.step_done("republisher");
         self.republish_if_stale();
@@ -3137,7 +3140,7 @@ impl Server {
     fn fill_reserved(&mut self, wanted: u32) {
         let taken: Vec<u32> = self.slots_assigned.iter().map(|slot| slot.player).collect();
         // Published first and waited for once, since finding a node waits on udev.
-        let mut made: BTreeMap<u32, evdev::uinput::VirtualDevice> = BTreeMap::new();
+        let mut made: BTreeMap<u32, clone::Reserved> = BTreeMap::new();
         for player in 1..=wanted {
             if taken.contains(&player) || self.reserved.contains_key(&player) {
                 continue;
@@ -3997,12 +4000,12 @@ impl Server {
             return;
         }
         // A fixed slot's clone outlives its pad: back to waiting, quiet, at its node.
-        let mut kept: BTreeMap<u32, evdev::uinput::VirtualDevice> = BTreeMap::new();
+        let mut kept: BTreeMap<u32, clone::Reserved> = BTreeMap::new();
         for (player, mut device) in republisher.into_clones() {
             if player > standing {
                 continue;
             }
-            if let Err(error) = clone::quiet(&mut device) {
+            if let Err(error) = clone::quiet(&mut device.device) {
                 warn!("slot {player}: could not quiet its clone: {error}");
             }
             kept.insert(player, device);

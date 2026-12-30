@@ -1068,8 +1068,8 @@ fn under_the_360_identity_the_clone_is_an_xbox_pad_whatever_the_source() {
 #[test]
 fn a_reserved_seat_is_a_pad_in_the_360_layout_with_a_node_of_its_own() {
     needs_uinput!();
-    let mut device = clone::reserve(3, clone::Identity::XBOX360).expect("a seat can be published");
-    let node = clone::node_of(&mut device).expect("udev makes it a node");
+    let mut seat = clone::reserve(3, clone::Identity::XBOX360).expect("a seat can be published");
+    let node = clone::node_of(&mut seat.device).expect("udev makes it a node");
     // udev's ACL lags the node by a moment; this loop is the test catching up, not a promise.
     let mut opened = None;
     for _ in 0..40 {
@@ -1131,6 +1131,472 @@ fn a_claim_that_cannot_open_its_pad_leaves_the_reserved_seat_alone() {
         reserved.is_some(),
         "the failed claim took the seat's device with it"
     );
-    let node = clone::node_of(reserved.as_mut().expect("still there"));
+    let node = clone::node_of(&mut reserved.as_mut().expect("still there").device);
     assert!(node.is_some(), "the device was left without a node");
+}
+
+/// What a source pad was asked to do with its force feedback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Upload {
+        id: i16,
+        strong: u16,
+        weak: u16,
+        length: u16,
+    },
+    Play {
+        id: u16,
+        count: i32,
+    },
+    Erase {
+        id: u32,
+    },
+}
+
+/// A source pad that rumbles, with room for `max_effects`, and a thread playing its driver.
+fn spawn_rumbling_source(
+    max_effects: u32,
+) -> (
+    pad::Pad,
+    std::sync::mpsc::Receiver<Asked>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut keys = AttributeSet::<KeyCode>::new();
+    for key in [
+        KeyCode::BTN_SOUTH,
+        KeyCode::BTN_EAST,
+        KeyCode::BTN_NORTH,
+        KeyCode::BTN_WEST,
+        KeyCode::BTN_START,
+    ] {
+        keys.insert(key);
+    }
+    let mut ff = AttributeSet::<evdev::FFEffectCode>::new();
+    ff.insert(evdev::FFEffectCode::FF_RUMBLE);
+    let stick = AbsInfo::new(0, -32768, 32767, 16, 128, 0);
+    let mut builder = VirtualDevice::builder()
+        .expect("open /dev/uinput")
+        .name("danstick test rumbling pad")
+        .input_id(InputId::new(BusType::BUS_USB, VID, PID, 0x0110))
+        .with_keys(&keys)
+        .expect("keys")
+        .with_ff(&ff)
+        .expect("ff")
+        .with_ff_effects_max(max_effects);
+    for axis in [AbsoluteAxisCode::ABS_X, AbsoluteAxisCode::ABS_Y] {
+        builder = builder
+            .with_absolute_axis(&UinputAbsSetup::new(axis, stick))
+            .expect("stick");
+    }
+    let mut device = builder.build().expect("build source");
+    std::thread::sleep(Duration::from_millis(500));
+    let found = find(&mut device).expect("discover the rumbling pad");
+    clone::nonblocking(&device).expect("non-blocking");
+    let (tell, asked) = std::sync::mpsc::channel();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    std::thread::spawn(move || {
+        let mut next_id = 0i16;
+        while !stopping.load(Ordering::Relaxed) {
+            let events: Vec<InputEvent> = match device.fetch_events() {
+                Ok(events) => events.collect(),
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+            };
+            for event in events {
+                match event.destructure() {
+                    evdev::EventSummary::UInput(request, evdev::UInputCode::UI_FF_UPLOAD, _) => {
+                        let mut upload = device.process_ff_upload(request).expect("begin upload");
+                        let data = upload.effect();
+                        let (strong, weak) = match data.kind {
+                            evdev::FFEffectKind::Rumble {
+                                strong_magnitude,
+                                weak_magnitude,
+                            } => (strong_magnitude, weak_magnitude),
+                            _ => (0, 0),
+                        };
+                        let mut id = upload.effect_id();
+                        // The kernel hands an id it chose; -1 here would mean a fresh slot.
+                        if id < 0 {
+                            id = next_id;
+                            next_id += 1;
+                        }
+                        let _ = tell.send(Asked::Upload {
+                            id,
+                            strong,
+                            weak,
+                            length: data.replay.length,
+                        });
+                        upload.set_retval(0);
+                    }
+                    evdev::EventSummary::UInput(request, evdev::UInputCode::UI_FF_ERASE, _) => {
+                        let mut erase = device.process_ff_erase(request).expect("begin erase");
+                        let _ = tell.send(Asked::Erase {
+                            id: erase.effect_id(),
+                        });
+                        erase.set_retval(0);
+                    }
+                    evdev::EventSummary::ForceFeedback(_, code, count) => {
+                        let _ = tell.send(Asked::Play { id: code.0, count });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    (found, asked, stop)
+}
+
+fn rumble(strong: u16, weak: u16, length: u16) -> evdev::FFEffectData {
+    evdev::FFEffectData {
+        direction: 0,
+        trigger: evdev::FFTrigger::default(),
+        replay: evdev::FFReplay { length, delay: 0 },
+        kind: evdev::FFEffectKind::Rumble {
+            strong_magnitude: strong,
+            weak_magnitude: weak,
+        },
+    }
+}
+
+fn open_as_a_game(node: &str) -> Device {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match Device::open(node) {
+            Ok(device) => return device,
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => panic!("open the clone {node}: {error}"),
+        }
+    }
+}
+
+/// Run `game` against a clone while the republisher answers it, as the daemon's loop would.
+fn while_republishing<T: Send + 'static>(
+    republisher: &mut republish::Republisher,
+    game: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let playing = std::thread::spawn(game);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !playing.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the game is still waiting on its clone"
+        );
+        republisher.feedback(0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    playing.join().expect("the game's thread")
+}
+
+fn next_asked(asked: &std::sync::mpsc::Receiver<Asked>) -> Asked {
+    asked
+        .recv_timeout(Duration::from_secs(3))
+        .expect("the source was asked nothing")
+}
+
+/// A game's rumble on the clone reaches the pad behind it, magnitudes intact, under each identity.
+fn rumble_reaches_the_source(mode: clone::IdentityMode) {
+    let (found, asked, stop) = spawn_rumbling_source(4);
+    let mut vpad = clone::create(
+        &found,
+        1,
+        mode,
+        &BTreeMap::new(),
+        danstick_core::tuning::Tuning::default(),
+        false,
+        &danstick_core::profile::Mapping::default(),
+    )
+    .expect("create a clone");
+    let node = vpad.node().expect("the clone's node");
+    clone::nonblocking(&vpad.clone).expect("non-blocking");
+    let game = open_as_a_game(&node);
+    let ff = game
+        .supported_ff()
+        .expect("the clone advertises force feedback");
+    assert!(ff.contains(evdev::FFEffectCode::FF_RUMBLE), "{mode:?}");
+    assert_eq!(game.max_ff_effects(), 4, "{mode:?}: the source's count");
+    let mut republisher = republish::Republisher::new(vec![vpad]);
+
+    let (game, effect) = while_republishing(&mut republisher, move || {
+        let mut game = game;
+        let effect = game
+            .upload_ff_effect(rumble(0xC000, 0x4000, 500))
+            .expect("the clone takes an effect");
+        (game, effect)
+    });
+    let Asked::Upload {
+        id: on_source,
+        strong,
+        weak,
+        length,
+    } = next_asked(&asked)
+    else {
+        panic!("not an upload");
+    };
+    assert_eq!((strong, weak, length), (0xC000, 0x4000, 500), "{mode:?}");
+
+    let mut effect = while_republishing(&mut republisher, move || {
+        let mut effect = effect;
+        effect.play(1).expect("play");
+        std::thread::sleep(Duration::from_millis(50));
+        effect
+    });
+    assert_eq!(
+        next_asked(&asked),
+        Asked::Play {
+            id: on_source as u16,
+            count: 1
+        }
+    );
+
+    effect = while_republishing(&mut republisher, move || {
+        effect
+            .update(rumble(0x1000, 0xFFFF, 0))
+            .expect("the effect takes new magnitudes");
+        effect
+    });
+    assert_eq!(
+        next_asked(&asked),
+        Asked::Upload {
+            id: on_source,
+            strong: 0x1000,
+            weak: 0xFFFF,
+            length: 0
+        },
+        "{mode:?}: updated in place, on the same effect"
+    );
+    assert_eq!(republisher.pads[0].effect_counts(), (1, 1));
+
+    while_republishing(&mut republisher, move || {
+        drop(effect);
+        drop(game);
+    });
+    let mut erased = false;
+    while let Ok(asked) = asked.recv_timeout(Duration::from_millis(500)) {
+        match asked {
+            Asked::Erase { id } => {
+                assert_eq!(id, on_source as u32);
+                erased = true;
+                break;
+            }
+            Asked::Play { count: 0, .. } => {}
+            other => panic!("{mode:?}: {other:?} while erasing"),
+        }
+    }
+    assert!(erased, "{mode:?}: the source still holds the effect");
+    assert_eq!(republisher.pads[0].effect_counts(), (0, 0));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    republisher.close();
+}
+
+#[test]
+fn a_mirror_clones_rumble_reaches_the_pad_behind_it() {
+    needs_uinput!();
+    rumble_reaches_the_source(clone::IdentityMode::Mirror);
+}
+
+#[test]
+fn a_360_clones_rumble_reaches_the_pad_behind_it() {
+    needs_uinput!();
+    rumble_reaches_the_source(clone::IdentityMode::Xbox360Numbered);
+}
+
+#[test]
+fn a_pad_that_cannot_rumble_gets_a_clone_that_advertises_none() {
+    needs_uinput!();
+    for mode in [clone::IdentityMode::Mirror, clone::IdentityMode::Xbox360] {
+        let mut source = spawn_source();
+        let found = find(&mut source).expect("discover");
+        let mut vpad = clone::create(
+            &found,
+            1,
+            mode,
+            &BTreeMap::new(),
+            danstick_core::tuning::Tuning::default(),
+            false,
+            &danstick_core::profile::Mapping::default(),
+        )
+        .expect("create a clone");
+        let game = open_as_a_game(&vpad.node().expect("the clone's node"));
+        assert!(game.supported_ff().is_none(), "{mode:?}");
+        assert_eq!(game.max_ff_effects(), 0, "{mode:?}");
+    }
+}
+
+#[test]
+fn a_reserved_seat_takes_a_games_rumble_and_never_keeps_it_waiting() {
+    needs_uinput!();
+    let mut seat = clone::reserve(2, clone::Identity::XBOX360).expect("a seat can be published");
+    let node = clone::node_of(&mut seat.device).expect("udev makes it a node");
+    let game = open_as_a_game(&node);
+    assert!(game
+        .supported_ff()
+        .is_some_and(|ff| ff.contains(evdev::FFEffectCode::FF_RUMBLE)));
+    assert_eq!(game.max_ff_effects(), 16, "xpad's count");
+    let playing = std::thread::spawn(move || {
+        let mut game = game;
+        let mut effect = game.upload_ff_effect(rumble(0x8000, 0x8000, 200))?;
+        effect.play(1)?;
+        drop(effect);
+        Ok::<(), std::io::Error>(())
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !playing.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the game is waiting on an empty seat"
+        );
+        seat.answer();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    playing
+        .join()
+        .expect("thread")
+        .expect("the seat took the effect");
+}
+
+/// Upload `effects` to an empty seat, as a game launched before its pad would.
+fn upload_to_an_empty_seat(
+    seat: &mut clone::Reserved,
+    effects: Vec<evdev::FFEffectData>,
+) -> (Device, Vec<evdev::FFEffect>) {
+    let node = clone::node_of(&mut seat.device).expect("udev makes it a node");
+    let game = open_as_a_game(&node);
+    let uploading = std::thread::spawn(move || {
+        let mut game = game;
+        let made: Vec<evdev::FFEffect> = effects
+            .into_iter()
+            .map(|data| game.upload_ff_effect(data).expect("the seat takes it"))
+            .collect();
+        (game, made)
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !uploading.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the game is waiting on an empty seat"
+        );
+        seat.answer();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    uploading.join().expect("thread")
+}
+
+/// Seat the pad `found` at `seat`, as a claim under GOTG's fixed seats does.
+fn sit_down(found: &pad::Pad, seat: clone::Reserved) -> republish::Republisher {
+    let mut reserved = Some(seat);
+    let vpad = clone::create_on(
+        found,
+        1,
+        clone::IdentityMode::Xbox360Numbered,
+        &BTreeMap::new(),
+        Default::default(),
+        false,
+        &Default::default(),
+        &BTreeMap::new(),
+        &mut reserved,
+    )
+    .expect("the pad takes the seat");
+    assert!(reserved.is_none(), "the seat's device was not reused");
+    clone::nonblocking(&vpad.clone).expect("non-blocking");
+    republish::Republisher::new(vec![vpad])
+}
+
+#[test]
+fn an_effect_given_to_an_empty_seat_plays_on_the_pad_that_takes_it() {
+    needs_uinput!();
+    let mut seat = clone::reserve(1, clone::Identity::XBOX360).expect("a seat can be published");
+    let (game, mut effects) = upload_to_an_empty_seat(&mut seat, vec![rumble(0xA000, 0x2000, 300)]);
+    assert_eq!(seat.effect_count(), 1, "the seat let the effect go");
+    let (found, asked, stop) = spawn_rumbling_source(16);
+    let mut republisher = sit_down(&found, seat);
+    assert_eq!(
+        republisher.pads[0].effect_counts(),
+        (1, 0),
+        "kept, not yet on the pad"
+    );
+
+    let effect = effects.pop().expect("one effect");
+    while_republishing(&mut republisher, move || {
+        let mut effect = effect;
+        effect.play(1).expect("play");
+        std::thread::sleep(Duration::from_millis(50));
+        (game, effect)
+    });
+    let Asked::Upload {
+        id,
+        strong,
+        weak,
+        length,
+    } = next_asked(&asked)
+    else {
+        panic!("the pad was not given the effect");
+    };
+    assert_eq!((strong, weak, length), (0xA000, 0x2000, 300));
+    assert_eq!(
+        next_asked(&asked),
+        Asked::Play {
+            id: id as u16,
+            count: 1
+        }
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    republisher.close();
+}
+
+#[test]
+fn a_pad_with_fewer_slots_than_its_seat_still_plays_each_effect() {
+    needs_uinput!();
+    // The seat advertises xpad's 16; this pad holds one.
+    let mut seat = clone::reserve(1, clone::Identity::XBOX360).expect("a seat can be published");
+    let (game, effects) = upload_to_an_empty_seat(
+        &mut seat,
+        vec![rumble(0x1111, 0, 100), rumble(0x2222, 0, 100)],
+    );
+    let (found, asked, stop) = spawn_rumbling_source(1);
+    let mut republisher = sit_down(&found, seat);
+
+    let (game, effects) = while_republishing(&mut republisher, move || {
+        let mut game = game;
+        let mut effects = effects;
+        // A third upload once seated: the pad's one slot is free, so it lands there.
+        effects.push(
+            game.upload_ff_effect(rumble(0x3333, 0, 100))
+                .expect("taken"),
+        );
+        (game, effects)
+    });
+    assert!(matches!(
+        next_asked(&asked),
+        Asked::Upload { strong: 0x3333, .. }
+    ));
+    let _kept = while_republishing(&mut republisher, move || {
+        let mut effects = effects;
+        for effect in effects.iter_mut().take(2) {
+            effect.play(1).expect("play");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        (game, effects)
+    });
+    let mut played = Vec::new();
+    let mut last_upload = 0;
+    while let Ok(asked) = asked.recv_timeout(Duration::from_millis(500)) {
+        match asked {
+            Asked::Upload { strong, .. } => last_upload = strong,
+            Asked::Play { count: 1, .. } => played.push(last_upload),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        played,
+        vec![0x1111, 0x2222],
+        "each play took the pad's one slot in turn"
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    republisher.close();
 }
