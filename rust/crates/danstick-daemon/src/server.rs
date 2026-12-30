@@ -162,6 +162,8 @@ pub struct Server {
     native: Option<Native>,
     /// Seats the game does not hear, each with the client that switched it off.
     ports_off: BTreeMap<u32, i32>,
+    /// Seats whose pad plays no rumble, switched off by `rumble` until switched on.
+    rumble_off: BTreeSet<u32>,
     /// The connection holding every seat back from the game, while one does.
     held_by: Option<i32>,
 
@@ -440,6 +442,7 @@ impl Server {
             focus: None,
             native: None,
             ports_off: BTreeMap::new(),
+            rumble_off: BTreeSet::new(),
             held_by: None,
             prompted,
             prompted_stamp,
@@ -1012,6 +1015,7 @@ impl Server {
             }
             Command::Port { player, open } => self.switch_port(fd, as_player(player), open),
             Command::Hold { open } => self.switch_hold(fd, open),
+            Command::Rumble { player, on } => self.switch_rumble(as_player(player), on),
             Command::Bind {
                 player,
                 control,
@@ -2903,6 +2907,10 @@ impl Server {
         self.reap_dead_pads();
         if let Some(republisher) = self.republisher.as_mut() {
             republisher.flush_debounce();
+            republisher.tick_rumble();
+        }
+        for device in self.reserved.values_mut() {
+            device.answer();
         }
         for device in self.reserved.values_mut() {
             device.answer();
@@ -3515,6 +3523,28 @@ impl Server {
         self.broadcast(&state);
     }
 
+    /// Switches `player`'s rumble; the seat keeps the switch until the daemon ends.
+    fn switch_rumble(&mut self, player: u32, on: bool) {
+        if player == 0 || player > self.slots {
+            self.broadcast(&events::error(format!(
+                "seat {player} is not one of the {} seats",
+                self.slots
+            )));
+            return;
+        }
+        let changed = if on {
+            self.rumble_off.remove(&player)
+        } else {
+            self.rumble_off.insert(player)
+        };
+        if changed {
+            info!("player {player}: rumble {}", if on { "on" } else { "off" });
+        }
+        self.sync_republish_pause();
+        let state = self.state_event();
+        self.broadcast(&state);
+    }
+
     /// Holds every seat's clone at rest until `fd` lets go or goes; the first to hold keeps it.
     fn switch_hold(&mut self, fd: i32, open: bool) {
         if self.session.is_some() {
@@ -4050,6 +4080,7 @@ impl Server {
             for (index, held) in held.into_iter().enumerate() {
                 republisher.hold_back(index, held);
             }
+            republisher.set_rumble_off(&self.rumble_off);
         }
     }
 
@@ -4839,6 +4870,7 @@ impl Server {
             self.focus.as_ref().map(|focus| focus.player),
             self.native.is_some(),
             self.ports_off.keys().copied().collect(),
+            self.rumble_off.iter().copied().collect(),
             self.held_by.is_some(),
         )
     }

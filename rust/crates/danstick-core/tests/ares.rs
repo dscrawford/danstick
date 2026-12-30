@@ -118,7 +118,7 @@ fn the_block_is_shaped_the_way_ares_writes_one() {
         assert!(line.ends_with(";;"), "{line:?}");
     }
     assert!(block.contains("  A..South: abc/0/3/0;;"), "{block}");
-    assert!(block.ends_with("  Rumble: ;;\n"));
+    assert!(block.ends_with("  Rumble: abc/0/3/0;;\n"), "{block}");
 }
 
 #[test]
@@ -151,4 +151,14 @@ fn x_and_y_read_the_clones_x_and_y_not_each_other() {
         "Y is button 3, BTN_Y: {}",
         line("Y..North")
     );
+}
+
+#[test]
+fn a_pads_rumble_is_bound_to_that_pad_and_an_empty_port_rumbles_nothing() {
+    let block = ares::virtual_pad(2, "G", &standard());
+    assert!(block.contains("  Rumble: G/0/3/0;;\n"), "{block}");
+    let buttonless = ares::virtual_pad(2, "G", &ares::Indices::of(&[], &[0x00, 0x01]));
+    assert!(buttonless.ends_with("  Rumble: ;;\n"), "{buttonless}");
+    assert!(ares::empty_pad(4).ends_with("  Rumble: ;;\n"));
+    assert!(ares::keyboard_pad(4).ends_with("  Rumble: ;;\n"));
 }

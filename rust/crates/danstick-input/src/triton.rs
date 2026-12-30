@@ -10,6 +10,7 @@ use evdev::{AbsInfo, AbsoluteAxisCode, EventType, InputEvent, KeyCode};
 use log::{debug, info};
 
 use danstick_core::motion::Motion;
+use danstick_core::rumble;
 
 use crate::lizard;
 use crate::pad::Pad;
@@ -47,6 +48,21 @@ const REPORT_WIRELESS_X: u8 = 0x46;
 const STATE_REPORTS: [u8; 3] = [REPORT_STATE, REPORT_STATE_BLE, REPORT_STATE_TIMESTAMP];
 
 const WIRELESS_CONNECT: u8 = 2;
+
+const ID_OUT_REPORT_HAPTIC_RUMBLE: u8 = 0x80;
+const HID_RUMBLE_OUTPUT_REPORT_BYTES: usize = 10;
+/// SDL's `TRITON_RUMBLE_RESEND_INTERVAL_MS`: the controller stops its motors after about 50 ms.
+pub const RUMBLE_RESEND_MS: u64 = 40;
+
+/// SDL3 `SDL_hidapi_steam_triton.c` `HIDAPI_DriverSteamTriton_RumbleJoystick`'s output report.
+pub fn rumble_report(low: u16, high: u16) -> [u8; HID_RUMBLE_OUTPUT_REPORT_BYTES] {
+    let mut report = [0u8; HID_RUMBLE_OUTPUT_REPORT_BYTES];
+    report[0] = ID_OUT_REPORT_HAPTIC_RUMBLE;
+    // type 0 and intensity 0, then left (speed, gain 0) and right (speed, gain 0).
+    report[4..6].copy_from_slice(&low.to_le_bytes());
+    report[7..9].copy_from_slice(&high.to_le_bytes());
+    report
+}
 const LIZARD_RESEND: Duration = Duration::from_secs(3);
 
 const BTN_A: u32 = 0x0000_0001;
@@ -337,6 +353,7 @@ pub struct Source {
     /// Accumulated microseconds since reading started (wraps handled).
     imu_clock: u64,
     connected: bool,
+    pub rumble: rumble::Player,
 }
 
 impl Source {
@@ -352,6 +369,7 @@ impl Source {
             imu_tick: None,
             imu_clock: 0,
             connected: false,
+            rumble: rumble::Player::new(RUMBLE_RESEND_MS),
         };
         source.leave_lizard_mode();
         Ok(source)
@@ -359,6 +377,16 @@ impl Source {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Tell the motors what the rumble player wants at `now_ms`, if anything changed or is due.
+    pub fn send_rumble(&mut self, now_ms: u64) -> io::Result<()> {
+        let Some((low, high)) = self.rumble.due(now_ms) else {
+            return Ok(());
+        };
+        rustix::io::write(&self.fd, &rumble_report(low, high))
+            .map(|_| ())
+            .map_err(io::Error::from)
     }
 
     pub fn connected(&self) -> bool {

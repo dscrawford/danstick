@@ -961,6 +961,27 @@ new roster clears it, and a pad that reconnects into its seat stays off. `state`
 are. Refused with an `error` for a seat outside the slots, one with nobody
 in it, or while a session is open.
 
+## A seat whose pad does not rumble: `rumble`
+
+```json
+{"cmd": "rumble", "player": 2, "on": false}
+{"cmd": "rumble", "player": 2, "on": true}
+```
+
+Switches the game's rumble off or on for one seat; `on` left out is `true`.
+**Off** stops whatever is playing on the seat's pad at once, and from then on
+the game's effects are still taken, kept and played without an error, but
+nothing reaches the pad. **On** plays the game's next play; an effect started
+while the seat was off stays silent until the game plays it again.
+
+The switch belongs to the seat, not to a pad or a connection: it survives the
+pad leaving and reconnecting, an unseat, a `move` into or out of the seat, a
+new roster, and the connection that sent it going away. Only a daemon that
+starts again starts with every seat on. `state` lists off seats as
+`"rumble_off": [2]`, omitted when none are. Refused with an `error` for a seat
+outside the slots; an empty seat may be switched. An older daemon answers
+`unknown command "rumble"`.
+
 ## Every seat at rest: `hold`
 
 ```json

@@ -283,7 +283,25 @@ impl Source {
     pub fn feedback(&self) -> Option<Feedback> {
         match self {
             Source::Evdev(device) => feedback_of(device),
-            Source::Triton(_) | Source::Deck(_) => None,
+            Source::Triton(_) | Source::Deck(_) => Some(Feedback::memless()),
+        }
+    }
+
+    /// The rumble player of a source danstick drives itself; the kernel plays an evdev pad's.
+    pub fn driven_rumble(&mut self) -> Option<&mut rumble::Player> {
+        match self {
+            Source::Evdev(_) => None,
+            Source::Triton(source) => Some(&mut source.rumble),
+            Source::Deck(source) => Some(&mut source.rumble),
+        }
+    }
+
+    /// Send a driven source's motors what its player wants at `now_ms`.
+    pub fn send_rumble(&mut self, now_ms: u64) -> std::io::Result<()> {
+        match self {
+            Source::Evdev(_) => Ok(()),
+            Source::Triton(source) => source.send_rumble(now_ms),
+            Source::Deck(source) => source.send_rumble(now_ms),
         }
     }
 
@@ -488,6 +506,10 @@ pub struct VirtualPad {
     pub gone: bool,
     /// The game's effects by the clone's id, each with its copy on the source once made.
     effects: BTreeMap<i16, Effect>,
+    /// The republisher's clock at the last rumble sent, for a stop sent without one.
+    rumble_clock: u64,
+    /// Switched off by the seat's `rumble`: effects are kept and none plays.
+    rumble_off: bool,
     forwarded_any: bool,
     /// Under `IdentityMode::Xbox360`: the source's events onto the 360 layout.
     pub translator: Option<xbox::Translator>,
@@ -687,6 +709,8 @@ pub fn create_on(
                 )
             })
             .collect(),
+        rumble_clock: 0,
+        rumble_off: false,
         forwarded_any: false,
         translator,
         twins,
@@ -838,6 +862,22 @@ pub fn reserve(player: u32, identity: Identity) -> Result<Reserved, CloneError> 
 pub fn nonblocking(device: &VirtualDevice) -> std::io::Result<()> {
     use std::os::fd::AsFd;
     rustix::fs::fcntl_setfl(device.as_fd(), rustix::fs::OFlags::NONBLOCK).map_err(Into::into)
+}
+
+/// An uploaded effect as a rumble danstick plays itself; other kinds are not advertised.
+fn rumble_of(data: &FFEffectData) -> Option<rumble::Rumble> {
+    match data.kind {
+        evdev::FFEffectKind::Rumble {
+            strong_magnitude,
+            weak_magnitude,
+        } => Some(rumble::Rumble {
+            strong: strong_magnitude,
+            weak: weak_magnitude,
+            length_ms: data.replay.length,
+            delay_ms: data.replay.delay,
+        }),
+        _ => None,
+    }
 }
 
 /// A device's force feedback as it reports it.
@@ -1139,7 +1179,16 @@ impl VirtualPad {
     }
 
     pub fn release(&mut self) {
+        self.still();
         self.source.ungrab();
+    }
+
+    /// Stop a driven source's motors now; a pad let go of would otherwise run on.
+    pub fn still(&mut self) {
+        if let Some(player) = self.source.driven_rumble() {
+            player.stop_all();
+            self.send_rumble(self.rumble_clock);
+        }
     }
 
     pub fn proxy_upload(&mut self, event: UInputEvent) {
@@ -1165,6 +1214,19 @@ impl VirtualPad {
 
     /// Keep a game's effect, and make or update its copy on the source.
     fn load(&mut self, id: i16, data: FFEffectData) -> std::io::Result<()> {
+        if let Some(player) = self.source.driven_rumble() {
+            if let Some(rumble) = rumble_of(&data) {
+                player.upload(id, rumble);
+            }
+            self.effects.insert(
+                id,
+                Effect {
+                    data,
+                    on_source: None,
+                },
+            );
+            return Ok(());
+        }
         // A seat whose pad cannot rumble takes the effect and plays nothing.
         if self.source.feedback().is_none() {
             self.effects.insert(
@@ -1206,16 +1268,33 @@ impl VirtualPad {
         else {
             return;
         };
-        self.effects.remove(&(erase.effect_id() as i16));
+        let id = erase.effect_id() as i16;
+        self.effects.remove(&id);
+        if let Some(player) = self.source.driven_rumble() {
+            player.erase(id);
+        }
         erase.set_retval(0);
     }
 
     /// Start (`count` times) or stop (0) one of the game's effects on the source.
-    pub fn play(&mut self, virtual_id: u16, count: i32) {
+    pub fn play(&mut self, virtual_id: u16, count: i32, now_ms: u64) {
         let player = self.player;
-        let Some(effect) = self.effects.get_mut(&(virtual_id as i16)) else {
+        let id = virtual_id as i16;
+        let Some(effect) = self.effects.get_mut(&id) else {
             return;
         };
+        if self.rumble_off {
+            return;
+        }
+        if let Some(driven) = self.source.driven_rumble() {
+            // Given again each play: a source that came back has none of the game's effects.
+            if let Some(rumble) = rumble_of(&effect.data) {
+                driven.upload(id, rumble);
+            }
+            driven.play(id, count, now_ms);
+            self.send_rumble(now_ms);
+            return;
+        }
         if effect.on_source.is_none() {
             if count == 0 || self.source.feedback().is_none() {
                 return;
@@ -1250,6 +1329,33 @@ impl VirtualPad {
             if let Err(error) = on_source.play(count) {
                 log::debug!("player {player}: rumble write failed: {error}");
             }
+        }
+    }
+
+    /// Switch the game's rumble on or off for this seat; off stops what is playing now.
+    pub fn set_rumble(&mut self, on: bool) {
+        if self.rumble_off == !on {
+            return;
+        }
+        self.rumble_off = !on;
+        if on {
+            return;
+        }
+        self.still();
+        for effect in self.effects.values_mut() {
+            if let Some(on_source) = effect.on_source.as_mut() {
+                if let Err(error) = on_source.play(0) {
+                    log::debug!("player {}: rumble stop failed: {error}", self.player);
+                }
+            }
+        }
+    }
+
+    /// Send a driven source's motors what they are due at `now_ms`.
+    pub fn send_rumble(&mut self, now_ms: u64) {
+        self.rumble_clock = now_ms;
+        if let Err(error) = self.source.send_rumble(now_ms) {
+            log::debug!("player {}: rumble report not sent: {error}", self.player);
         }
     }
 

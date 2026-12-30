@@ -71,7 +71,8 @@ pub fn input_config(player: u32, guid: &str, name: &str, ordinal: u32) -> Option
         "rumble": {
             "strong_rumble": 1.0,
             "weak_rumble": 1.0,
-            "enable_rumble": false
+            // RumbleConfigController.EnableRumble; NpadController rumbles only when it is set.
+            "enable_rumble": true
         },
         "left_joycon": {
             "button_minus": "Minus",

@@ -363,6 +363,7 @@ impl Republisher {
             Ok(events) => events.collect(),
             Err(_) => return,
         };
+        let now_ms = self.started.elapsed().as_millis() as u64;
         for event in events {
             match event.destructure() {
                 evdev::EventSummary::UInput(uinput, code, _) => match code {
@@ -372,10 +373,25 @@ impl Republisher {
                 },
                 evdev::EventSummary::ForceFeedback(_, code, value) => match code.0 {
                     rumble::FF_GAIN | rumble::FF_AUTOCENTER => vpad.set_ff(code.0, value),
-                    id => vpad.play(id, value),
+                    id => vpad.play(id, value, now_ms),
                 },
                 _ => {}
             }
+        }
+    }
+
+    /// Switch rumble off on the seats in `off` and on everywhere else.
+    pub fn set_rumble_off(&mut self, off: &std::collections::BTreeSet<u32>) {
+        for vpad in &mut self.pads {
+            vpad.set_rumble(!off.contains(&vpad.player));
+        }
+    }
+
+    /// Keep the motors of every pad danstick drives itself running, and stop them on time.
+    pub fn tick_rumble(&mut self) {
+        let now_ms = self.now_ms();
+        for vpad in self.pads.iter_mut().filter(|vpad| !vpad.gone) {
+            vpad.send_rumble(now_ms);
         }
     }
 

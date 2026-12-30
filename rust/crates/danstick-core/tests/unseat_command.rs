@@ -377,11 +377,7 @@ fn seat_pad_names_the_pad_by_its_node() {
 
 #[test]
 fn bindings_names_a_player_and_maybe_a_scope() {
-    assert_eq!(
-        COMMANDS.last(),
-        Some(&"bindings"),
-        "a new command is appended"
-    );
+    assert_eq!(COMMANDS[30], "bindings", "commands are only appended");
     assert_eq!(
         Command::parse(&json!({"cmd": "bindings", "player": 2})),
         Ok(Command::Bindings {
@@ -396,4 +392,34 @@ fn bindings_names_a_player_and_maybe_a_scope() {
             scope: Some("game:dk64".to_owned())
         })
     );
+}
+
+#[test]
+fn rumble_names_a_seat_and_switches_it_on_unless_told_off() {
+    assert_eq!(COMMANDS.last(), Some(&"rumble"), "appended after bindings");
+    for (message, player, on) in [
+        (json!({"cmd": "rumble", "player": 2, "on": false}), 2, false),
+        (json!({"cmd": "rumble", "player": 2, "on": true}), 2, true),
+        (json!({"cmd": "rumble", "player": 2}), 2, true),
+        (
+            json!({"cmd": "rumble", "player": "4", "on": false}),
+            4,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            Command::parse(&message),
+            Ok(Command::Rumble { player, on }),
+            "{message}"
+        );
+    }
+    for on in [json!(0), json!("off"), json!(null)] {
+        assert!(
+            matches!(
+                Command::parse(&json!({"cmd": "rumble", "player": 2, "on": on})),
+                Err(Refused::NotANumber { field: "on" })
+            ),
+            "{on} was taken for a bool"
+        );
+    }
 }
