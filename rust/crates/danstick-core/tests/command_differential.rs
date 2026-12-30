@@ -69,6 +69,7 @@ fn as_fields(command: &Command) -> Value {
         Command::Native { open, .. } => json!({"cmd": "native", "open": open}),
         Command::Port { player, open } => json!({"cmd": "port", "player": player, "open": open}),
         Command::Hold { open } => json!({"cmd": "hold", "open": open}),
+        Command::Rumble { player, on } => json!({"cmd": "rumble", "player": player, "on": on}),
         Command::Forget {
             player,
             scope,

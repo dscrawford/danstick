@@ -563,3 +563,34 @@ fn the_published_clock_only_goes_forwards_across_a_wrap() {
     assert!(second > first, "{second} came after {first}");
     assert_eq!(second - first, (65_536 - 65_000 + 1_000) * 32);
 }
+
+/// SDL3 4cca338 `steam/controller_structs.h`, `#pragma pack(1)`: `OutputReportMsg` with
+/// `MsgHapticRumble { uint8 type; uint16 intensity; { uint16 speed; int8 gain; } left, right; }`,
+/// filled as `HIDAPI_DriverSteamTriton_RumbleJoystick` fills it.
+fn sdl_triton_rumble(low: u16, high: u16) -> Vec<u8> {
+    let mut msg = vec![0x80]; // ID_OUT_REPORT_HAPTIC_RUMBLE
+    msg.push(0); // type
+    msg.extend_from_slice(&0u16.to_le_bytes()); // intensity
+    msg.extend_from_slice(&low.to_le_bytes()); // left.speed
+    msg.push(0); // left.gain
+    msg.extend_from_slice(&high.to_le_bytes()); // right.speed
+    msg.push(0); // right.gain
+    assert_eq!(msg.len(), 10, "HID_RUMBLE_OUTPUT_REPORT_BYTES");
+    msg
+}
+
+#[test]
+fn the_rumble_report_is_sdls_byte_for_byte() {
+    for (low, high) in [(0, 0), (0xC000, 0x4000), (0xFFFF, 1), (0x1234, 0xABCD)] {
+        assert_eq!(
+            triton::rumble_report(low, high).to_vec(),
+            sdl_triton_rumble(low, high),
+            "{low:#x} {high:#x}"
+        );
+    }
+    assert_eq!(
+        triton::RUMBLE_RESEND_MS,
+        40,
+        "TRITON_RUMBLE_RESEND_INTERVAL_MS"
+    );
+}

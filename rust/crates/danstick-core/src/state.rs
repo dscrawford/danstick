@@ -81,6 +81,9 @@ pub struct StateEvent {
     /// Seats the game does not hear, switched off by `port`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports_off: Vec<u32>,
+    /// Seats whose pad plays no rumble, switched off by `rumble`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rumble_off: Vec<u32>,
     /// Whether every seat is held back from the game by `hold`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
@@ -139,6 +142,7 @@ impl StateEvent {
             focus: None,
             native: false,
             ports_off: Vec::new(),
+            rumble_off: Vec::new(),
             held: false,
         }
     }

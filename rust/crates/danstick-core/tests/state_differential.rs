@@ -130,3 +130,17 @@ fn held_is_omitted_unless_every_seat_is_held_back() {
         "seating's hold length is not the hold: {on}"
     );
 }
+
+#[test]
+fn rumble_off_is_omitted_when_every_seat_rumbles() {
+    let mut event = StateEvent::new("idle", 4, Vec::new(), "x".to_owned(), 1, "mirror");
+    assert!(serde_json::to_value(&event)
+        .expect("serialises")
+        .get("rumble_off")
+        .is_none());
+    event.rumble_off = vec![1, 3];
+    assert_eq!(
+        serde_json::to_value(&event).expect("serialises")["rumble_off"],
+        serde_json::json!([1, 3])
+    );
+}

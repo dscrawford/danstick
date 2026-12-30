@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// Every command the socket accepts.
-pub const COMMANDS: [&str; 31] = [
+pub const COMMANDS: [&str; 32] = [
     "begin",
     "reset",
     "accept",
@@ -35,6 +35,7 @@ pub const COMMANDS: [&str; 31] = [
     "hold",
     "forget",
     "bindings",
+    "rumble",
 ];
 
 /// A parsed command, with its arguments already coerced.
@@ -163,6 +164,11 @@ pub enum Command {
     Bindings {
         player: i64,
         scope: Option<String>,
+    },
+    /// Whether a seat's pad plays the game's rumble; off keeps the effects and plays none.
+    Rumble {
+        player: i64,
+        on: bool,
     },
     /// Change how slots are published; a field left out keeps what is in force.
     Slots(crate::slots::Change),
@@ -395,6 +401,14 @@ impl Command {
             "bindings" => Command::Bindings {
                 player: number("player", 0)?,
                 scope: message.get("scope").map(|_| label("scope")).transpose()?,
+            },
+            "rumble" => Command::Rumble {
+                player: number("player", 0)?,
+                on: match message.get("on") {
+                    Some(Value::Bool(value)) => *value,
+                    None => true,
+                    Some(_) => return Err(Refused::NotANumber { field: "on" }),
+                },
             },
             other => return Err(Refused::Unknown(other.to_owned())),
         })

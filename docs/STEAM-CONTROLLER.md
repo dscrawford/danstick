@@ -106,10 +106,18 @@ this was written, so no state report has been decoded from real hardware. The
 byte layout is read off the source and tested against constructed reports.
 What remains unproven is the wire, not the arithmetic.
 
-Also untested: four controllers at once, rumble, the trackpads, and
+Also untested: four controllers at once, the trackpads, and
 coexistence with Steam running. Steam holds all five hidraw nodes while it is
 up; hidraw allows that, but whether both drivers fighting over lizard mode
 produces something sensible is unknown.
+
+Rumble is played by danstick as SDL3's `HIDAPI_DriverSteamTriton_RumbleJoystick`
+plays it (output report `0x80`, resent every 40 ms against the controller's
+~50 ms safety stop), checked byte for byte in `tests/triton_protocol.rs`, and
+not yet felt. To check, with the controller seated as player 1:
+
+    node=$(grep -l '^danstick Player 1$' /sys/class/input/event*/device/name | cut -d/ -f5)
+    nix shell nixpkgs#linuxConsoleTools -c fftest /dev/input/$node
 
 ## If it does not work
 
