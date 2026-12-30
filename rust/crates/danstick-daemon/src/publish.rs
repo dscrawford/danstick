@@ -204,7 +204,13 @@ pub fn sdl_line_for(
     facts: &PadFacts,
 ) -> String {
     let sticks = sdl::stick_fields(&facts.axes, bindings, Some(&facts.spans));
-    emit::sdl_line_for(player, identity, bindings, Some(&sticks))
+    emit::sdl_line_for(
+        player,
+        identity,
+        bindings,
+        Some(&sticks),
+        Some(&facts.spans),
+    )
 }
 
 /// The stored mapping's line for what is being played, or empty.

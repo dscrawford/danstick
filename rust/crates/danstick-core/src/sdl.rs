@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::binding::{axis_index, Binding};
+use crate::binding::{axis_index, Binding, HAT_CODES};
 use crate::control::{Control, CANONICAL_ORDER};
 use crate::fields::Fields;
 
@@ -178,10 +178,22 @@ pub fn mapping_line(
     platform: &str,
     sticks: Option<&Fields>,
 ) -> String {
+    mapping_line_over(guid, name, bindings, platform, sticks, None)
+}
+
+/// [`mapping_line`], with an axis that rests at an end spelled as the whole axis.
+pub fn mapping_line_over(
+    guid: &str,
+    name: &str,
+    bindings: &BTreeMap<Control, Binding>,
+    platform: &str,
+    sticks: Option<&Fields>,
+    spans: Option<&BTreeMap<u16, AxisSpan>>,
+) -> String {
     let mut fields = Fields::new();
     for control in CANONICAL_ORDER {
         if let Some(binding) = bindings.get(&control) {
-            if let Ok(target) = binding.sdl() {
+            if let Ok(target) = spelled_over(binding, spans) {
                 fields.insert(control.sdl_field(), target);
             }
         }
@@ -190,6 +202,37 @@ pub fn mapping_line(
         fields.extend(sticks);
     }
     line(guid, name, &fields, platform)
+}
+
+/// A binding's SDL target; an axis resting at an end is whole, as `+a2` is only its top half.
+pub fn spelled_over(
+    binding: &Binding,
+    spans: Option<&BTreeMap<u16, AxisSpan>>,
+) -> Result<String, crate::binding::Unspellable> {
+    if binding.kind != crate::binding::BindingKind::Axis {
+        return binding.sdl();
+    }
+    let mut codes: Vec<u16> = spans
+        .map(|spans| {
+            spans
+                .keys()
+                .copied()
+                .filter(|c| !HAT_CODES.contains(c))
+                .collect()
+        })
+        .unwrap_or_default();
+    codes.sort_unstable();
+    let span = usize::try_from(binding.index)
+        .ok()
+        .and_then(|i| codes.get(i))
+        .and_then(|code| spans.and_then(|spans| spans.get(code)));
+    match span {
+        Some(span) if span.maximum > span.minimum && !span.rests_centred() => {
+            let invert = if binding.value < 0 { "~" } else { "" };
+            Ok(format!("a{}{invert}", binding.index))
+        }
+        _ => binding.sdl(),
+    }
 }
 
 /// Whether `text` is an SDL GUID: thirty-two hex digits and nothing else.
@@ -497,5 +540,54 @@ mod tests {
             "0.5 is inclusive"
         );
         assert!(!AxisSpan::new(0, 200, 151).rests_centred());
+    }
+
+    /// libvirtualhid's uinput Xbox Series pad: sticks centred, triggers resting at 0 of 255.
+    fn series_spans() -> BTreeMap<u16, AxisSpan> {
+        let mut spans = BTreeMap::new();
+        for code in [0x00, 0x01, 0x03, 0x04] {
+            spans.insert(code, AxisSpan::new(-32768, 32767, 0));
+        }
+        for code in [0x02, 0x05] {
+            spans.insert(code, AxisSpan::new(0, 255, 0));
+        }
+        for code in [0x10, 0x11] {
+            spans.insert(code, AxisSpan::new(-1, 1, 0));
+        }
+        spans
+    }
+
+    #[test]
+    fn a_walked_trigger_is_the_whole_axis_and_a_walked_stick_stays_in_halves() {
+        let mut bindings = BTreeMap::new();
+        bindings.insert(Control::LeftTrigger, Binding::axis(2, 1));
+        bindings.insert(Control::RightTrigger, Binding::axis(5, 1));
+        bindings.insert(Control::LeftStickLeft, Binding::axis(0, -1));
+        bindings.insert(Control::LeftStickRight, Binding::axis(0, 1));
+        let spans = series_spans();
+        let line = mapping_line_over(REAL_GUID, REAL_NAME, &bindings, "Linux", None, Some(&spans));
+        assert!(line.contains(",lefttrigger:a2,"), "{line}");
+        assert!(line.contains(",righttrigger:a5,"), "{line}");
+        assert!(line.contains(",-leftx:-a0,"), "{line}");
+        assert!(line.contains(",+leftx:+a0,"), "{line}");
+    }
+
+    #[test]
+    fn a_trigger_that_rests_at_its_top_is_the_whole_axis_inverted() {
+        let mut spans = BTreeMap::new();
+        spans.insert(0x02, AxisSpan::new(0, 255, 255));
+        assert_eq!(
+            spelled_over(&Binding::axis(0, -1), Some(&spans)).as_deref(),
+            Ok("a0~")
+        );
+    }
+
+    #[test]
+    fn with_no_spans_an_axis_is_spelled_as_it_was_walked() {
+        assert_eq!(
+            spelled_over(&Binding::axis(2, 1), None).as_deref(),
+            Ok("+a2")
+        );
+        assert_eq!(spelled_over(&Binding::button(3), None).as_deref(), Ok("b3"));
     }
 }

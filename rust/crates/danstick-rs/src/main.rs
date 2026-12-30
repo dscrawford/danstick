@@ -748,7 +748,12 @@ fn publish_artefacts(vpads: &[danstick_input::VirtualPad], keyboard: Option<u32>
                 &guessed,
             )
         } else {
-            emit::sdl_line_for(vpad.player, identity, &bindings, None)
+            let spans = if xbox {
+                danstick_core::xbox::spans()
+            } else {
+                vpad.source.axis_spans()
+            };
+            emit::sdl_line_for(vpad.player, identity, &bindings, None, Some(&spans))
         };
         let (keys, axes) = if xbox {
             (
