@@ -6,6 +6,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 
+use danstick_core::rumble;
 use evdev::{AbsInfo, EventType, InputEvent};
 
 use crate::lizard;
@@ -78,6 +79,34 @@ const PADS: [(u16, u16, usize, u8); 2] =
 const TOUCH_BYTE: usize = 10;
 
 const AXIS_MAX: i32 = 32767;
+
+const FEATURE_REPORT_BYTES: usize = 64;
+const ID_TRIGGER_RUMBLE_CMD: u8 = 0xEB;
+/// A feature report with its report number, 0, in front.
+const HIDIOCSFEATURE_65: rustix::ioctl::Opcode =
+    crate::triton::hidiocsfeature(FEATURE_REPORT_BYTES as u32 + 1);
+/// SDL's `SDL_RUMBLE_RESEND_MS`, for every pad whose driver does not say otherwise.
+pub const RUMBLE_RESEND_MS: u64 = 2000;
+
+/// SDL3 `SDL_hidapi_steamdeck.c` `HIDAPI_DriverSteamDeck_RumbleJoystick`'s feature report.
+pub fn rumble_report(low: u16, high: u16) -> [u8; FEATURE_REPORT_BYTES + 1] {
+    let mut report = [0u8; FEATURE_REPORT_BYTES + 1];
+    report[1] = ID_TRIGGER_RUMBLE_CMD;
+    // header.length 0, unRumbleType 0, unIntensity HAPTIC_INTENSITY_SYSTEM (0), as SDL sends.
+    report[6..8].copy_from_slice(&low.to_le_bytes());
+    report[8..10].copy_from_slice(&high.to_le_bytes());
+    // nLeftGain 2, nRightGain 0.
+    report[10] = 2;
+    report
+}
+
+#[allow(unsafe_code)]
+fn send_feature(fd: impl AsFd, report: [u8; FEATURE_REPORT_BYTES + 1]) -> io::Result<()> {
+    // SAFETY: the opcode's length is the report's size.
+    let setter = unsafe { rustix::ioctl::Setter::<HIDIOCSFEATURE_65, _>::new(report) };
+    // SAFETY: the opcode matches the payload, and fd is a hidraw node open for writing.
+    unsafe { rustix::ioctl::ioctl(fd, setter) }.map_err(io::Error::from)
+}
 
 fn le16(report: &[u8], at: usize) -> i32 {
     i32::from(i16::from_le_bytes([report[at], report[at + 1]]))
@@ -217,6 +246,9 @@ pub struct Source {
     path: PathBuf,
     keys: BTreeMap<u16, i32>,
     axes: BTreeMap<u16, i32>,
+    /// Opened at the first rumble: a game that never rumbles writes Steam's device nothing.
+    writer: Option<OwnedFd>,
+    pub rumble: rumble::Player,
 }
 
 impl Drop for Source {
@@ -246,7 +278,30 @@ impl Source {
             path: path.to_path_buf(),
             keys: BTreeMap::new(),
             axes: BTreeMap::new(),
+            writer: None,
+            rumble: rumble::Player::new(RUMBLE_RESEND_MS),
         })
+    }
+
+    /// Tell the motors what the rumble player wants at `now_ms`, if anything changed or is due.
+    pub fn send_rumble(&mut self, now_ms: u64) -> io::Result<()> {
+        let Some((low, high)) = self.rumble.due(now_ms) else {
+            return Ok(());
+        };
+        if self.writer.is_none() {
+            use rustix::fs::{Mode, OFlags};
+            let writer = rustix::fs::open(
+                &self.path,
+                OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )
+            .map_err(io::Error::from)?;
+            self.writer = Some(writer);
+        }
+        match self.writer.as_ref() {
+            Some(writer) => send_feature(writer, rumble_report(low, high)),
+            None => Ok(()),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -372,6 +427,8 @@ mod tests {
             path: PathBuf::from("/dev/hidraw-test"),
             keys: BTreeMap::new(),
             axes: BTreeMap::new(),
+            writer: None,
+            rumble: rumble::Player::new(RUMBLE_RESEND_MS),
         }
     }
 

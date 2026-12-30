@@ -88,6 +88,21 @@ those indices at all and falls back to `BTN_TL2`/`BTN_TR2`. Fixing it means
 teaching the axis numbering the same rule `guess.rs` just learned, and that
 changes frozen corpus answers.
 
+## Rumble
+
+A seat's clone advertises `FF_RUMBLE`, and danstick plays the game's effects
+itself, as ff-memless would: summed, with their length, delay and count, sent
+as SDL3's `HIDAPI_DriverSteamDeck_RumbleJoystick` sends them (feature report
+`0xEB`) and resent every `SDL_RUMBLE_RESEND_MS` (2 s) while the motors run.
+`tests/steam_deck.rs` checks the report byte for byte against SDL's struct.
+Not yet felt on a Deck. To check, with the Deck seated as player 1:
+
+    node=$(grep -l '^danstick Player 1$' /sys/class/input/event*/device/name | cut -d/ -f5)
+    nix shell nixpkgs#linuxConsoleTools -c fftest /dev/input/$node
+
+`fftest`'s "Strong rumble" and "Weak rumble" should each run for about a
+second and stop.
+
 ## Reproducing the capture
 
 `tools/deckprobe.py` dumps one evdev node's whole declaration as JSON. Copy it

@@ -2903,6 +2903,7 @@ impl Server {
         self.reap_dead_pads();
         if let Some(republisher) = self.republisher.as_mut() {
             republisher.flush_debounce();
+            republisher.tick_rumble();
         }
         for device in self.reserved.values_mut() {
             device.answer();
