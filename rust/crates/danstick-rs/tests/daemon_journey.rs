@@ -195,6 +195,13 @@ const SIBLING: PadId = PadId {
     only: "RSTESTSIB",
 };
 const SIBLING_KEYBOARD_NAME: &str = "DANSTICK RSTESTSIB keyboard";
+/// The same shape, for a space bar already held on the lizard keyboard when its pad appears.
+const LIZARD: PadId = PadId {
+    name: "DANSTICK RSTESTLIZARD pad",
+    pid: 0x0f04,
+    only: "RSTESTLIZARD",
+};
+const LIZARD_KEYBOARD_NAME: &str = "DANSTICK RSTESTLIZARD keyboard";
 /// A keyboard with no pad anywhere near it: the desk's own.
 const DESK: PadId = PadId {
     name: "DANSTICK RSTESTDESK pad",
@@ -3223,10 +3230,21 @@ fn a_held_space_bar_seats_the_keyboard_and_is_never_grabbed() {
         .expect("a full hold took no seat");
     assert_eq!(claim["player"], 1, "{claim}");
     assert_eq!(claim["icon"], "keyboard-mouse", "{claim}");
+    let event = node
+        .file_name()
+        .expect("eventN")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(claim["keyboards"], serde_json::json!([event]), "{claim}");
     let state = daemon
         .wait_for("state", |e| e["players"][0]["keyboard"] == true, 5.0)
         .expect("no state with the keyboard seated");
     assert_eq!(state["players"][0]["player"], 1, "{state}");
+    assert_eq!(
+        state["players"][0]["keyboards"],
+        serde_json::json!([event]),
+        "the seat does not say which keyboard took it: {state}"
+    );
     assert_eq!(state["players"][0]["mouse"], true, "{state}");
 
     daemon.events.clear();
@@ -3249,6 +3267,66 @@ fn a_held_space_bar_seats_the_keyboard_and_is_never_grabbed() {
         grabbable(&node),
         "danstick grabbed the keyboard once it was seated"
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A space bar held on a pad's own keyboard, before or after the pad is known, seats nobody (#60).
+#[test]
+fn a_pads_own_keyboard_never_takes_the_keyboard_seat() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let _guard = LiveGuard::for_signature(format!(
+        "{:04x}:{:04x}:{}",
+        danstick_input::siblings::VALVE_VID,
+        LIZARD.pid,
+        LIZARD.name
+    ));
+    let root = std::env::temp_dir().join(format!("danstick-lizard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let mut keyboard = test_keyboard(LIZARD_KEYBOARD_NAME, danstick_input::siblings::VALVE_VID);
+    let mut daemon = Daemon::start(&root, LIZARD);
+    daemon.pump(1.0);
+    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 4, "hold": 1.5}));
+    daemon.pump(1.0);
+
+    // Down before the pad exists, so it is read as a desk keyboard.
+    daemon.events.clear();
+    key(&mut keyboard, KeyCode::KEY_SPACE.0, 1);
+    daemon.pump(0.4);
+    assert!(
+        daemon.last("progress").is_some(),
+        "the keyboard was not read before its pad came: the test proves nothing"
+    );
+    let mut pad = TestPad::with_id(LIZARD.name, danstick_input::siblings::VALVE_VID, LIZARD.pid);
+    daemon.pump(3.5);
+    assert!(
+        daemon.last("claim").is_none(),
+        "a space bar on the pad's own keyboard took a seat: {:?}",
+        daemon.last("claim")
+    );
+    key(&mut keyboard, KeyCode::KEY_SPACE.0, 0);
+
+    // Seated, the pad's keyboard holding space is still nobody. `hold_until_claimed` holds 0.6 s.
+    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 4, "hold": 0.25}));
+    daemon.pump(0.5);
+    let claim = daemon.hold_until_claimed(&mut pad, |e| e["name"] != KEYBOARD_SEAT_NAME);
+    assert_eq!(claim["player"], 1, "{claim}");
+    daemon.events.clear();
+    key(&mut keyboard, KeyCode::KEY_SPACE.0, 1);
+    daemon.pump(3.0);
+    key(&mut keyboard, KeyCode::KEY_SPACE.0, 0);
+    assert!(
+        daemon.last("claim").is_none(),
+        "a seated pad's keyboard took the keyboard seat: {:?}",
+        daemon.last("claim")
+    );
+
+    drop(daemon);
+    drop(pad);
+    drop(keyboard);
     let _ = std::fs::remove_dir_all(&root);
 }
 

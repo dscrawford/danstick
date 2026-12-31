@@ -22,27 +22,56 @@ pub struct Node {
     /// Types letters, or moves a pointer; nothing else is worth holding.
     pub keyboard: bool,
     pub mouse: bool,
+    /// The USB device the node hangs off, if any.
+    pub usb: Option<PathBuf>,
 }
 
 /// The nodes a seated `pad` should hold beside its joystick.
 pub fn of(pad: &Pad, nodes: &[Node]) -> Vec<PathBuf> {
+    let usb = usb_of(pad);
     nodes
         .iter()
         .filter(|node| node.path != pad.path && (node.keyboard || node.mouse))
         .filter(|node| {
-            // Never by phys: Bluetooth pads share it.
-            (!pad.uniq.is_empty() && node.uniq == pad.uniq)
-                || (pad.vid == VALVE_VID && node.vid == VALVE_VID)
+            ties(
+                pad,
+                usb.as_deref(),
+                &node.uniq,
+                node.vid,
+                node.usb.as_deref(),
+            )
         })
         .map(|node| node.path.clone())
         .collect()
 }
 
-/// Whether a node with this `uniq` and vendor could belong to one of `pads`.
-pub fn could_be_sibling(pads: &[&Pad], uniq: &str, vid: u16) -> bool {
-    pads.iter().any(|pad| {
-        (!pad.uniq.is_empty() && uniq == pad.uniq) || (pad.vid == VALVE_VID && vid == VALVE_VID)
-    })
+/// Whether a node with this `uniq`, vendor and USB device could belong to one of `pads`.
+pub fn could_be_sibling(pads: &[&Pad], uniq: &str, vid: u16, usb: Option<&Path>) -> bool {
+    pads.iter()
+        .any(|pad| ties(pad, usb_of(pad).as_deref(), uniq, vid, usb))
+}
+
+fn ties(pad: &Pad, pad_usb: Option<&Path>, uniq: &str, vid: u16, usb: Option<&Path>) -> bool {
+    // Never by phys: Bluetooth pads share it.
+    (!pad.uniq.is_empty() && uniq == pad.uniq)
+        || (pad.vid == VALVE_VID && vid == VALVE_VID)
+        || pad_usb.is_some_and(|mine| usb == Some(mine))
+}
+
+/// A hidraw pad's USB device; not an evdev pad's, whose receiver a desk keyboard may share.
+pub fn usb_of(pad: &Pad) -> Option<PathBuf> {
+    if !pad.path.to_string_lossy().starts_with("/dev/hidraw") {
+        return None;
+    }
+    usb_device(&pad.syspath)
+}
+
+/// The nearest ancestor of `syspath` that is a USB device (has `idVendor` and `busnum`).
+pub fn usb_device(syspath: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(syspath).ok()?;
+    real.ancestors()
+        .find(|dir| dir.join("idVendor").is_file() && dir.join("busnum").is_file())
+        .map(Path::to_path_buf)
 }
 
 /// What a node does, from its sysfs bitmaps: (keyboard, mouse), or None if unreadable.
@@ -79,6 +108,7 @@ pub fn scan(pads: &[&Pad]) -> Vec<Node> {
         return Vec::new();
     };
     let only = std::env::var(crate::pad::ENV_ONLY).unwrap_or_default();
+    let hidraw_pads = pads.iter().any(|pad| usb_of(pad).is_some());
     let mut out = Vec::new();
     for device in devices {
         let Some(path) = device.devnode().map(Path::to_path_buf) else {
@@ -95,8 +125,13 @@ pub fn scan(pads: &[&Pad]) -> Vec<Node> {
         }
         let uniq = crate::pad::attribute(owner, "uniq").unwrap_or_default();
         let vid = crate::pad::hex_attribute(owner, "id/vendor");
+        let usb = if hidraw_pads {
+            usb_device(device.syspath())
+        } else {
+            None
+        };
         // Opening a USB device wakes it, on the loop that forwards every seated pad.
-        if !could_be_sibling(pads, &uniq, vid) {
+        if !could_be_sibling(pads, &uniq, vid, usb.as_deref()) {
             continue;
         }
         let Some((keyboard, mouse)) = sysfs_kind(&path).or_else(|| opened_kind(&path)) else {
@@ -112,6 +147,7 @@ pub fn scan(pads: &[&Pad]) -> Vec<Node> {
             vid,
             keyboard,
             mouse,
+            usb,
         });
     }
     out
@@ -192,6 +228,7 @@ mod tests {
             vid,
             keyboard,
             mouse,
+            usb: None,
         }
     }
 
@@ -322,14 +359,19 @@ mod tests {
             0x045e,
         );
         let deck = pad("/dev/input/event259", "Steam Deck", "", VALVE_VID);
-        assert!(could_be_sibling(&[&xbox], "0c:35:26:75:f6:2b", 0x045e));
-        assert!(could_be_sibling(&[&deck], "", VALVE_VID));
+        assert!(could_be_sibling(
+            &[&xbox],
+            "0c:35:26:75:f6:2b",
+            0x045e,
+            None
+        ));
+        assert!(could_be_sibling(&[&deck], "", VALVE_VID, None));
         assert!(
-            !could_be_sibling(&[&xbox, &deck], "", 0x046d),
+            !could_be_sibling(&[&xbox, &deck], "", 0x046d, None),
             "a USB keyboard with no uniq"
         );
         assert!(
-            !could_be_sibling(&[], "0c:35:26:75:f6:2b", VALVE_VID),
+            !could_be_sibling(&[], "0c:35:26:75:f6:2b", VALVE_VID, None),
             "nobody seated"
         );
     }
@@ -351,5 +393,57 @@ mod tests {
             true,
         );
         assert!(of(&xbox, &[itself]).is_empty());
+    }
+
+    #[test]
+    fn a_hidraw_pads_keyboard_on_the_same_usb_device_is_its_own() {
+        let root = std::env::temp_dir().join(format!("danstick-usb-{}", std::process::id()));
+        let device = root.join("usb1/1-2");
+        let interface = device.join("1-2:1.2/0003:1234:5678.0007");
+        std::fs::create_dir_all(&interface).expect("mkdir");
+        std::fs::write(device.join("idVendor"), "1234\n").expect("idVendor");
+        std::fs::write(device.join("busnum"), "1\n").expect("busnum");
+        let mut raw = pad(
+            "/dev/hidraw2",
+            "Some Raw Pad",
+            "abc/0003:1234:5678.0007",
+            0x1234,
+        );
+        raw.syspath = interface;
+        let usb = usb_device(&raw.syspath);
+        assert_eq!(
+            usb.as_deref(),
+            std::fs::canonicalize(&device).ok().as_deref()
+        );
+
+        let mut lizard = node(
+            "/dev/input/event1",
+            "Some Raw Pad Keyboard",
+            "abc",
+            0x1234,
+            true,
+            false,
+        );
+        lizard.usb = usb.clone();
+        let mut desk = node(
+            "/dev/input/event7",
+            "Desk Keyboard",
+            "",
+            0x046d,
+            true,
+            false,
+        );
+        desk.usb = Some(root.join("usb1/1-3"));
+        assert_eq!(
+            of(&raw, &[lizard, desk.clone()]),
+            [PathBuf::from("/dev/input/event1")]
+        );
+
+        // An evdev pad on the same USB device does not claim it: a receiver can be shared.
+        let mut evdev = raw.clone();
+        evdev.path = PathBuf::from("/dev/input/event5");
+        desk.usb = usb;
+        assert!(of(&evdev, &[desk]).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

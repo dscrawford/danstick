@@ -77,6 +77,19 @@ impl Keyboards {
         self.open.is_empty()
     }
 
+    /// The node read under `id`, as `drain` names it.
+    pub fn path_of(&self, id: u64) -> Option<&Path> {
+        self.open
+            .keys()
+            .find(|path| device_id(path) == id)
+            .map(PathBuf::as_path)
+    }
+
+    /// Whether the keyboard `drain` names `id` is still read.
+    pub fn reads(&self, id: u64) -> bool {
+        self.path_of(id).is_some()
+    }
+
     /// Find every keyboard with a space bar and read all of them but the ones
     /// `excluded` already owns.
     pub fn refresh(&mut self, excluded: &BTreeSet<PathBuf>) {
@@ -94,9 +107,11 @@ impl Keyboards {
                 continue;
             }
             // ID_INPUT_KEYBOARD is narrower but wrong: a Bluetooth keyboard here has only KEY.
-            let keyish = device
-                .property_value("ID_INPUT_KEY")
-                .is_some_and(|value| value.to_string_lossy() == "1");
+            // With no udev database (a container) there is no ID_INPUT at all; the sysfs probe decides.
+            let keyish = match device.property_value("ID_INPUT_KEY") {
+                Some(value) => value.to_string_lossy() == "1",
+                None => device.property_value("ID_INPUT").is_none(),
+            };
             if !keyish {
                 continue;
             }

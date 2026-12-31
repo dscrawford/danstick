@@ -32,6 +32,9 @@ pub struct PlayerState {
     /// The same seat's mouse: the desk's pointer, bound wherever a port has one.
     #[serde(default)]
     pub mouse: bool,
+    /// The keyboard seat's `eventN` nodes whose held space bar took it; empty when asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyboards: Vec<String>,
 }
 
 /// The whole event.

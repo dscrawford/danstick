@@ -21,6 +21,7 @@ pub fn seat_state(player: u32) -> crate::state::PlayerState {
         published: false,
         keyboard: true,
         mouse: true,
+        keyboards: Vec::new(),
     }
 }
 
@@ -34,6 +35,8 @@ pub struct HoldTick {
     pub progress: Option<f64>,
     /// The hold ran its length: seat the keyboard.
     pub claimed: bool,
+    /// Which keyboard's press claimed it.
+    pub by: Option<u64>,
     /// A hold that was filling stopped without claiming.
     pub released: bool,
 }
@@ -61,7 +64,12 @@ impl Hold {
     /// Advance the timer; a claim clears the hold, so it cannot seat twice.
     pub fn tick(&mut self, now: f64, hold_seconds: f64) -> HoldTick {
         // Two people cannot both be the keyboard, so the earliest press fills.
-        let Some(started) = self.down.values().copied().reduce(f64::min) else {
+        let earliest = self
+            .down
+            .iter()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(device, at)| (*device, *at));
+        let Some((first, started)) = earliest else {
             let released = std::mem::take(&mut self.filling);
             return HoldTick {
                 released,
@@ -74,6 +82,7 @@ impl Hold {
             self.filling = false;
             return HoldTick {
                 claimed: true,
+                by: Some(first),
                 ..HoldTick::default()
             };
         }
@@ -87,6 +96,11 @@ impl Hold {
             progress: Some(fraction),
             ..HoldTick::default()
         }
+    }
+
+    /// Forget the presses of keyboards no longer read: no release will ever come from them.
+    pub fn retain(&mut self, reading: impl Fn(u64) -> bool) {
+        self.down.retain(|device, _| reading(*device));
     }
 
     /// Drop a hold in flight: seating closed, or the seat is taken.
@@ -192,6 +206,30 @@ mod tests {
         // The fill is the surviving press's own, from when it went down.
         assert!(!hold.tick(1.6, 1.5).claimed, "it claimed on node 1's clock");
         assert!(hold.tick(1.75, 1.5).claimed, "node 2's hold never finished");
+    }
+
+    #[test]
+    fn a_keyboard_no_longer_read_holds_nothing_and_the_claim_names_its_keyboard() {
+        use super::{Hold, SEAT_KEY};
+        // A pad's lizard keyboard went down, then became the pad's sibling and stopped being read.
+        let mut hold = Hold::default();
+        hold.feed(7, crate::capture::EV_KEY, SEAT_KEY, 1, 0.0);
+        hold.retain(|device| device != 7);
+        let tick = hold.tick(2.0, 1.5);
+        assert!(
+            !tick.claimed,
+            "a press nobody can release took the seat: {tick:?}"
+        );
+
+        hold.feed(3, crate::capture::EV_KEY, SEAT_KEY, 1, 2.0);
+        hold.feed(4, crate::capture::EV_KEY, SEAT_KEY, 1, 2.1);
+        let tick = hold.tick(3.6, 1.5);
+        assert!(tick.claimed);
+        assert_eq!(
+            tick.by,
+            Some(3),
+            "the earliest press is the one that claimed"
+        );
     }
 
     #[test]
