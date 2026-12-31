@@ -10,6 +10,7 @@ use danstick_core::dsu::{
     self, Battery, Connected, Incoming, Link, Model, Pad, Port, Request, Subscribe, MAX_SLOTS,
     SUBSCRIPTION_SECONDS,
 };
+use danstick_input::VirtualPad;
 use log::{debug, info, warn};
 
 const SERVER_ID: u32 = 0x7061_646D; // "padm"
@@ -112,6 +113,20 @@ impl Motion {
         self.publish_at(Instant::now(), ports, pads);
     }
 
+    /// Every seated pad's picture, to whoever subscribed.
+    pub fn publish_seated(&mut self, seated: &[VirtualPad]) {
+        if !self.has_clients() {
+            return;
+        }
+        let mut ports = Vec::new();
+        let mut pads = Vec::new();
+        for vpad in seated.iter().filter(|vpad| !vpad.gone) {
+            ports.push(port_of(vpad));
+            pads.push(*vpad.tracker.pad());
+        }
+        self.publish(&ports, &pads);
+    }
+
     pub fn publish_at(&mut self, now: Instant, ports: &[Port], pads: &[Pad]) {
         self.expire(now);
         if self.clients.is_empty() {
@@ -165,6 +180,20 @@ impl Motion {
             Err(error) => warn!("motion: could not answer {to}: {error}"),
         }
     }
+}
+
+/// What danstick would tell a consumer about each seated pad's slot right now.
+pub fn ports_of(seated: &[VirtualPad]) -> Vec<Port> {
+    seated
+        .iter()
+        .filter(|vpad| !vpad.gone)
+        .map(port_of)
+        .collect()
+}
+
+fn port_of(vpad: &VirtualPad) -> Port {
+    let has_motion = vpad.sensor.is_some() || vpad.source.motion().is_some();
+    port_for(vpad.player, has_motion)
 }
 
 pub fn port_for(player: u32, has_motion: bool) -> Port {

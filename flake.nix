@@ -273,9 +273,10 @@
           cargoArtifacts = rustDevDeps;
           CARGO_PROFILE = "dev";
           nativeBuildInputs = rustNativeBuildInputs ++ [ pkgs.clippy pkgs.rustfmt ];
+          # --workspace: danstick-bench is outside the default members the package builds.
           buildPhaseCargoCommand = ''
             cargo fmt --all --check
-            cargo clippy --all-targets --all-features -- -D warnings
+            cargo clippy --workspace --all-targets --all-features -- -D warnings
           '';
           doInstallCargoArtifacts = false;
           installPhaseCommand = "touch $out";

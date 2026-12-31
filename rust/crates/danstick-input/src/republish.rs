@@ -422,9 +422,8 @@ impl Republisher {
         let Some(vpad) = self.pads.get_mut(index) else {
             return;
         };
-        let events: Vec<InputEvent> = match vpad.clone.fetch_events() {
-            Ok(events) => events.collect(),
-            Err(_) => return,
+        let Ok(events) = vpad.clone.fetch_events() else {
+            return;
         };
         let now_ms = self.started.elapsed().as_millis() as u64;
         for event in events {

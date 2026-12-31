@@ -2856,35 +2856,17 @@ impl Server {
         let Some(republisher) = self.republisher.as_ref() else {
             return Vec::new();
         };
-        republisher
-            .pads
-            .iter()
-            .filter(|vpad| !vpad.gone)
-            .map(|vpad| {
-                let has_motion = vpad.sensor.is_some() || vpad.source.motion().is_some();
-                crate::dsu::port_for(vpad.player, has_motion)
-            })
-            .collect()
+        crate::dsu::ports_of(&republisher.pads)
     }
 
     fn publish_motion(&mut self) {
         let Some(motion) = self.motion.as_mut() else {
             return;
         };
-        if !motion.has_clients() {
-            return;
-        }
         let Some(republisher) = self.republisher.as_ref() else {
             return;
         };
-        let mut ports = Vec::new();
-        let mut pads = Vec::new();
-        for vpad in republisher.pads.iter().filter(|vpad| !vpad.gone) {
-            let has_motion = vpad.sensor.is_some() || vpad.source.motion().is_some();
-            ports.push(crate::dsu::port_for(vpad.player, has_motion));
-            pads.push(*vpad.tracker.pad());
-        }
-        motion.publish(&ports, &pads);
+        motion.publish_seated(&republisher.pads);
     }
 
     fn guarded_tick(&mut self) {

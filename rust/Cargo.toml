@@ -7,6 +7,14 @@ members = [
     "crates/danstick-input",
     "crates/danstick-daemon",
     "crates/danstick-rs",
+    "crates/danstick-bench",
+]
+# Not danstick-bench: its `bench` feature would unify the sink into the daemon.
+default-members = [
+    "crates/danstick-core",
+    "crates/danstick-input",
+    "crates/danstick-daemon",
+    "crates/danstick-rs",
 ]
 
 [workspace.package]

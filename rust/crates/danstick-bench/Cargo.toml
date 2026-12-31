@@ -1,0 +1,39 @@
+[package]
+name = "danstick-bench"
+description = "A load generator and measuring harness for danstick's hot paths."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "danstick_bench"
+path = "src/lib.rs"
+
+[[bin]]
+name = "danstick-bench"
+path = "src/main.rs"
+
+[dependencies]
+danstick-core = { path = "../danstick-core" }
+danstick-input = { path = "../danstick-input", features = ["bench"] }
+danstick-daemon = { path = "../danstick-daemon" }
+evdev = "0.13"
+rustix = { version = "1", features = ["event", "fs", "pipe", "pty", "termios", "time", "std"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# Without rayon and plotters: half the crates, and nothing here draws a chart.
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "wake"
+harness = false
+
+[[bench]]
+name = "pure"
+harness = false
+
+[lints]
+workspace = true

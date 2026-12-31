@@ -52,6 +52,6 @@ tar -C "$root" \
 
 if [ "${DANSTICK_CLUSTER_LINT:-}" = 1 ]; then
   kubectl exec "$name" -- cargo fmt --all --check
-  kubectl exec "$name" -- cargo clippy --offline --all-targets --all-features -- -D warnings
+  kubectl exec "$name" -- cargo clippy --offline --workspace --all-targets --all-features -- -D warnings
 fi
 kubectl exec "$name" -- cargo test --offline "$@"

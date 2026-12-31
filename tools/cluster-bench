@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Run danstick-bench in a pod on the cluster, through real uinput, and bring its records back.
+#
+#   tools/cluster-bench                                # uinput mode: presses and sticks
+#   tools/cluster-bench --pads 1,4 --rates 1000        # any danstick-bench options for that run
+#   tools/cluster-bench --pads 4 -- --tier full        # after `--`: a fake-mode sweep as well
+#   DANSTICK_BENCH_OUT=dir tools/cluster-bench         # where the JSONL and the tables land
+#   DANSTICK_REGISTRY=docker-registry.kube-system.svc.cluster.local:5000 tools/cluster-bench
+#
+# The working tree goes in as it is, uncommitted edits included. The exit status is 1 when a
+# run failed or a uinput point was skipped. See docs/BENCH.md and k8s/tests/README.md.
+set -euo pipefail
+
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+cd "$root"
+# Where this machine pushes; the pods pull the same registry as localhost:30500 (pod.yaml).
+registry=${DANSTICK_REGISTRY:-192.168.0.2:30500}
+
+uinput_args=()
+fake_args=()
+fake=0
+for arg in "$@"; do
+  if [ "$fake" = 0 ] && [ "$arg" = -- ]; then
+    fake=1
+  elif [ "$fake" = 1 ]; then
+    fake_args+=("$arg")
+  else
+    uinput_args+=("$arg")
+  fi
+done
+
+# The same image the tests run in: it changes with Cargo.lock alone. A git flake, never `path:`.
+image=$(nix build "git+file://$root#test-image" --no-link --print-out-paths --max-jobs 2 --cores 4)
+tag=$(basename "$image" | cut -c1-12)
+if ! curl -sfk -o /dev/null \
+    -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+    "https://$registry/v2/danstick-tests/manifests/$tag"; then
+  echo "cluster-bench: pushing the test image ($tag) to $registry" >&2
+  push=(--dest-tls-verify=false)
+  # Only a desk has the registry's certificate; skopeo must not read the root-only key beside it.
+  if [ -r "/etc/docker/certs.d/$registry/registry.crt" ]; then
+    certs="${XDG_CACHE_HOME:-$HOME/.cache}/danstick/regcerts"
+    mkdir -p "$certs"
+    cp "/etc/docker/certs.d/$registry/registry.crt" "$certs/"
+    push+=(--dest-cert-dir="$certs")
+  fi
+  nix run nixpkgs#skopeo -- copy "${push[@]}" \
+    "docker-archive:$image" "docker://$registry/danstick-tests:$tag" >&2
+fi
+
+name="danstick-bench-$(date +%s)-$$"
+out=${DANSTICK_BENCH_OUT:-${TMPDIR:-/tmp}/$name}
+mkdir -p "$out"
+# shellcheck disable=SC2329  # the EXIT trap calls it
+cleanup() { kubectl delete pod "$name" --wait=false >/dev/null 2>&1 || true; }
+# EXIT alone misses a run that is interrupted, and that pod holds a node's uinput.
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+sed -e "s/@NAME@/$name/" -e "s/@TAG@/$tag/" k8s/tests/pod.yaml | kubectl apply -f - >/dev/null
+if ! kubectl wait --for=condition=Ready "pod/$name" --timeout=300s >/dev/null; then
+  echo "cluster-bench: no node came free -- another uinput suite may hold every one:" >&2
+  kubectl get pods -o wide -l 'app in (danstick-tests,gotg-controllers)' >&2
+  exit 1
+fi
+
+tar -C "$root" \
+  --exclude=./rust/target --exclude=./.cargo-home --exclude=./.git \
+  --exclude=./.direnv --exclude='./result*' --exclude=./.claude \
+  --exclude=./.swarm --exclude=./ruvector.db \
+  -czf - . | kubectl exec -i "$name" -- tar -xzf - -C /src
+
+kubectl exec "$name" -- cargo build --offline --release -p danstick-bench
+kubectl exec "$name" -- mkdir -p /tmp/bench
+
+bench=/tmp/target/release/danstick-bench
+status=0
+# The caller's options first: danstick-bench takes the first of an option given twice.
+kubectl exec "$name" -- "$bench" --mode uinput "${uinput_args[@]}" --streams buttons,sticks \
+  --jsonl /tmp/bench/uinput.jsonl --md /tmp/bench/uinput.md || status=1
+if [ "${#fake_args[@]}" -gt 0 ]; then
+  kubectl exec "$name" -- "$bench" --mode fake "${fake_args[@]}" \
+    --jsonl /tmp/bench/fake.jsonl --md /tmp/bench/fake.md || status=1
+fi
+
+kubectl exec "$name" -- tar -C /tmp/bench -czf - . | tar -xzf - -C "$out"
+echo "cluster-bench: records in $out" >&2
+ls -l "$out" >&2
+# A point that could not run is a row saying so, and a run that measured nothing must not pass.
+skipped=$(grep -c '"skipped"' "$out/uinput.jsonl" 2>/dev/null || true)
+if [ "${skipped:-0}" -gt 0 ]; then
+  echo "cluster-bench: $skipped uinput point(s) skipped:" >&2
+  grep -o '"skipped":"[^"]*"' "$out/uinput.jsonl" | sort | uniq -c >&2
+  status=1
+fi
+exit "$status"

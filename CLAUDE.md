@@ -71,7 +71,7 @@ for a machine nobody is using:
 ## Lint & Typecheck
 
     cd rust && cargo fmt --all --check
-    cd rust && cargo clippy --all-targets --all-features -- -D warnings
+    cd rust && cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 Both must pass; `checks.rust-lint` in the flake runs exactly these.
 Workspace lints warn on `unwrap_used`, `todo`, `unsafe_code` (crates holding
@@ -104,8 +104,10 @@ ioctls deny it with targeted allows) and `missing_debug_implementations`.
     rust/crates/danstick-input/   the machine: evdev/uinput/udev, discovery, republish, seating I/O, fakepad
     rust/crates/danstick-daemon/  the event loop: server.rs (commands, ticks), seating, publish, events
     rust/crates/danstick-rs/      the CLI binary: main.rs dispatch, commands.rs, exec sandboxing
+    rust/crates/danstick-bench/   the load harness and its budgets; outside the default members (`-p danstick-bench`)
     tools/                      Python probes and the socket watcher (`padctl.py watch`); no runtime code
     docs/EVENTS.md              the socket contract consumers read; change it with the protocol
+    docs/BENCH.md               the harness, the stress check CI runs and its budgets, criterion, the cluster run
     docs/STEAM-DECK.md          the Deck's built-in controls, and the four ways they are not an Xbox pad
     docs/STORIES.md             what a person at the box is promised, and the test that holds each
     docs/requests/              GOTG's open requests only; answering one deletes it (see below)

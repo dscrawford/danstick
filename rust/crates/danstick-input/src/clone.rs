@@ -22,6 +22,9 @@ use log::{info, warn};
 
 use crate::deck;
 use crate::motion;
+#[cfg(feature = "bench")]
+pub use crate::output::Sink;
+pub use crate::output::{Erase, Output, Upload};
 use crate::pad::{self, Pad, VIRTUAL_PHYS_PREFIX};
 use crate::triton;
 
@@ -493,7 +496,7 @@ pub struct VirtualPad {
     pub pad: Pad,
     pub identity: Identity,
     pub source: Source,
-    pub clone: VirtualDevice,
+    pub clone: Output,
     pub axes: BTreeMap<u16, AxisCalibration>,
     pub tuning: Tuning,
     pub declared: BTreeMap<u16, Declared>,
@@ -604,7 +607,8 @@ pub fn create_on(
                     player,
                     identity,
                     rumble::for_clone(source.feedback().as_ref(), true).as_ref(),
-                ),
+                )
+                .map(Output::Uinput),
             },
         )
     } else {
@@ -633,12 +637,16 @@ pub fn create_on(
                 let feedback = rumble::for_clone(source.feedback().as_ref(), false);
                 (
                     identity,
-                    build_clone_from(&keys, &axes, player, identity, feedback.as_ref()),
+                    build_clone_from(&keys, &axes, player, identity, feedback.as_ref())
+                        .map(Output::Uinput),
                 )
             }
             Source::Evdev(device) => {
                 let identity = Identity::for_source(mode, device, player);
-                (identity, build_clone(device, player, identity))
+                (
+                    identity,
+                    build_clone(device, player, identity).map(Output::Uinput),
+                )
             }
         }
     };
@@ -658,18 +666,7 @@ pub fn create_on(
     }
 
     let declared = source.declared_axes();
-    let tracker = dsupad::Tracker::new(
-        declared
-            .iter()
-            .map(|(code, declared)| {
-                (
-                    *code,
-                    dsupad::Range::declared(declared.minimum, declared.maximum, declared.value),
-                )
-            })
-            .collect(),
-    )
-    .with_faces(source.faces());
+    let tracker = tracker_for(&source, &declared);
     let sensor = pad.motion.as_deref().and_then(|path| {
         motion::Sensor::open(path)
             .inspect_err(|error| {
@@ -723,6 +720,77 @@ pub fn create_on(
     Ok(vpad)
 }
 
+/// The DSU picture of a source, ranged by the axes it declares.
+fn tracker_for(source: &Source, declared: &BTreeMap<u16, Declared>) -> dsupad::Tracker {
+    dsupad::Tracker::new(
+        declared
+            .iter()
+            .map(|(code, declared)| {
+                (
+                    *code,
+                    dsupad::Range::declared(declared.minimum, declared.maximum, declared.value),
+                )
+            })
+            .collect(),
+    )
+    .with_faces(source.faces())
+}
+
+/// Test and bench only: a pad around a source already open and a [`Sink`] for a clone, so the
+/// republisher runs where there is no `/dev/uinput`. Nothing is grabbed, calibrated or bound.
+#[cfg(feature = "bench")]
+pub fn create_on_sink(
+    pad: &Pad,
+    player: u32,
+    mode: IdentityMode,
+    tuning: Tuning,
+    source: Source,
+    sink: Sink,
+) -> VirtualPad {
+    let translator = mode.is_xbox_layout().then(|| {
+        let (keys, _) = source.capabilities();
+        xbox::Translator::new(
+            &keys,
+            &source.axis_spans(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            source.faces(),
+        )
+    });
+    let identity = mode.xbox_identity(player).unwrap_or(Identity {
+        version: version_for(player),
+        ..Identity::DANSTICK
+    });
+    let declared = source.declared_axes();
+    let tracker = tracker_for(&source, &declared);
+    VirtualPad {
+        player,
+        pad: pad.clone(),
+        identity,
+        source,
+        clone: Output::Sink(sink),
+        axes: BTreeMap::new(),
+        debouncer: Debouncer::new(tuning.debounce_ms),
+        tuning,
+        declared,
+        tracker,
+        sensor: None,
+        dropped: 0,
+        gone: false,
+        effects: BTreeMap::new(),
+        ff_out: None,
+        output_replaced_before: 0,
+        positions: flood::Positions::default(),
+        motion_sum: flood::MotionSum::default(),
+        rumble_clock: 0,
+        rumble_off: false,
+        forwarded_any: false,
+        translator,
+        twins: None,
+        node: None,
+    }
+}
+
 fn build_clone(source: &Device, player: u32, identity: Identity) -> std::io::Result<VirtualDevice> {
     with_phys_retry(player, |set_phys| {
         assemble(source, player, identity, set_phys)
@@ -730,31 +798,16 @@ fn build_clone(source: &Device, player: u32, identity: Identity) -> std::io::Res
 }
 
 /// A published device's own `/dev/input/eventN`, waited for: udev has to make it.
-pub fn node_of(device: &mut VirtualDevice) -> Option<String> {
+pub fn node_of(device: &mut Output) -> Option<String> {
     for attempt in 0..50 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        if let Some(node) = first_event_node(device) {
+        if let Some(node) = device.event_node() {
             return Some(node);
         }
     }
     None
-}
-
-/// This device's `eventN`, if udev has made it yet.
-fn first_event_node(device: &mut VirtualDevice) -> Option<String> {
-    device
-        .enumerate_dev_nodes_blocking()
-        .ok()?
-        .find_map(|path| {
-            path.ok().filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with("event"))
-            })
-        })
-        .map(|path| path.display().to_string())
 }
 
 /// Every device's node, waited for together: udev makes them at about the same
@@ -769,7 +822,7 @@ pub fn nodes_of(devices: &mut BTreeMap<u32, Reserved>) -> BTreeMap<u32, String> 
             if found.contains_key(player) {
                 continue;
             }
-            if let Some(node) = first_event_node(&mut device.device) {
+            if let Some(node) = device.device.event_node() {
                 found.insert(*player, node);
             }
         }
@@ -794,7 +847,7 @@ fn xbox_axes() -> Vec<(u16, AbsInfo)> {
 /// A seat's clone with no pad behind it, and the effects a game gave it meanwhile.
 #[derive(Debug)]
 pub struct Reserved {
-    pub device: VirtualDevice,
+    pub device: Output,
     effects: BTreeMap<i16, FFEffectData>,
 }
 
@@ -803,21 +856,20 @@ impl Reserved {
     /// for the pad that sits down, nothing plays, and the game never waits on uinput.
     pub fn answer(&mut self) {
         let _ = nonblocking(&self.device);
-        let events: Vec<InputEvent> = match self.device.fetch_events() {
-            Ok(events) => events.collect(),
-            Err(_) => return,
+        let Ok(events) = self.device.fetch_events() else {
+            return;
         };
         for event in events {
             if let evdev::EventSummary::UInput(uinput, code, _) = event.destructure() {
                 match code {
                     evdev::UInputCode::UI_FF_UPLOAD => {
-                        if let Ok(mut upload) = self.device.process_ff_upload(uinput) {
+                        if let Ok(mut upload) = self.device.begin_upload(uinput) {
                             self.effects.insert(upload.effect_id(), upload.effect());
                             upload.set_retval(0);
                         }
                     }
                     evdev::UInputCode::UI_FF_ERASE => {
-                        if let Ok(mut erase) = self.device.process_ff_erase(uinput) {
+                        if let Ok(mut erase) = self.device.begin_erase(uinput) {
                             self.effects.remove(&(erase.effect_id() as i16));
                             erase.set_retval(0);
                         }
@@ -844,15 +896,14 @@ pub fn reserve(player: u32, identity: Identity) -> Result<Reserved, CloneError> 
         Some(&rumble::for_reserved()),
     )
     .map(|device| Reserved {
-        device,
+        device: Output::Uinput(device),
         effects: BTreeMap::new(),
     })
     .map_err(|error| CloneError::Build(player, error))
 }
 
 /// Make reading a published device's requests return at once when there are none.
-pub fn nonblocking(device: &VirtualDevice) -> std::io::Result<()> {
-    use std::os::fd::AsFd;
+pub fn nonblocking(device: &impl std::os::fd::AsFd) -> std::io::Result<()> {
     rustix::fs::fcntl_setfl(device.as_fd(), rustix::fs::OFlags::NONBLOCK).map_err(Into::into)
 }
 
@@ -902,7 +953,7 @@ fn with_feedback<'a>(
 
 /// Release every button and rest every axis of a 360-layout clone, so an
 /// empty slot is a connected pad that sends nothing.
-pub fn quiet(device: &mut VirtualDevice) -> std::io::Result<()> {
+pub fn quiet(device: &mut Output) -> std::io::Result<()> {
     let mut frame: Vec<InputEvent> = xbox::KEYS
         .iter()
         .map(|&code| InputEvent::new(EventType::KEY.0, code, 0))
@@ -1184,7 +1235,7 @@ impl VirtualPad {
         let player = self.player;
         let Ok(mut upload) = self
             .clone
-            .process_ff_upload(event)
+            .begin_upload(event)
             .inspect_err(|error| warn!("player {player}: effect upload could not begin: {error}"))
         else {
             return;
@@ -1287,7 +1338,7 @@ impl VirtualPad {
         let player = self.player;
         let Ok(mut erase) = self
             .clone
-            .process_ff_erase(event)
+            .begin_erase(event)
             .inspect_err(|error| warn!("player {player}: effect erase could not begin: {error}"))
         else {
             return;
