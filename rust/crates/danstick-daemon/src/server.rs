@@ -4302,6 +4302,7 @@ impl Server {
                 if let Some(probe) = &self.triton_probe {
                     probe.forget();
                 }
+                triton::set_known_live(None);
             }
         }
         if !self.triton_present {
@@ -5049,8 +5050,9 @@ fn daemon_alive(path: &Path) -> bool {
 
 /// Every Triton slot that answers. Slow: a USB control transfer a slot.
 fn triton_live() -> BTreeSet<String> {
-    triton::live_signature()
-        .into_iter()
-        .map(|path| path.display().to_string())
-        .collect()
+    let live: BTreeSet<PathBuf> = triton::live_signature().into_iter().collect();
+    let names = live.iter().map(|path| path.display().to_string()).collect();
+    // Discovery reads this answer instead of probing on the loop thread.
+    triton::set_known_live(Some(live));
+    names
 }

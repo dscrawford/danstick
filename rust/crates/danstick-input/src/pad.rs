@@ -307,7 +307,7 @@ pub fn discover_all(filter: Filter) -> std::io::Result<Discovery> {
     pads.sort_by(|left, right| left.syspath.cmp(&right.syspath));
 
     if filter.include_undriven {
-        pads.extend(crate::triton::slots(true));
+        pads.extend(crate::triton::slots_known());
     }
     // After the evdev scan: a `Steam Deck` node, when there is one, is read as it is.
     let decks = crate::deck::slots(&pads);
