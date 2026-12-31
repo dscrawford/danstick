@@ -992,6 +992,32 @@ starts again starts with every seat on. `state` lists off seats as
 outside the slots; an empty seat may be switched. An older daemon answers
 `unknown command "rumble"`.
 
+## What a flood cost: `flood` in `state`
+
+Each stream has a stated policy for when it arrives faster than it can leave
+(`danstick-core/src/flood.rs`):
+
+| Class | Carries | Policy |
+|---|---|---|
+| Press | buttons, d-pad | Never merged or dropped, in order. A press leaves at once, with the sticks' newest positions in its frame. |
+| Position | sticks, triggers | One slot per control, newest wins. Sent at once after a quiet 10 ms, otherwise at most every 10 ms. The kernel's fuzz is the only threshold. |
+| Motion | gyro, accelerometer | At most one DSU sample per 3 ms of the pad's clock; samples in between are summed, so rate × time at the client is the pad's rotation. |
+| Output | rumble | A writer thread per pad holding the newest request, written at most every 20 ms. A game's upload is answered before the pad has it. |
+
+`state` carries what that has cost each seat, by player, leaving out seats
+that lost nothing (and the key itself when none did):
+
+```json
+"flood": {"1": {"positions_replaced": 5312, "positions_stale": 0,
+                "motion_summed": 1332, "output_replaced": 97, "clone_dropped": 0}}
+```
+
+`positions_replaced`: values a newer one replaced before the clone got them
+(`positions_stale`: those already older than 40 ms). `motion_summed`: samples
+folded into a later one. `output_replaced`: rumble requests a newer one
+replaced before the pad was written. `clone_dropped`: frames the clone
+refused. The counts start at zero when the seat is taken and only grow.
+
 ## Every seat at rest: `hold`
 
 ```json

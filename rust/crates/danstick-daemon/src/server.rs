@@ -663,6 +663,14 @@ impl Server {
                         self.reactor.take_tick();
                         self.guarded_tick();
                     }
+                    Watched::Flush => {
+                        self.reactor.take_flush();
+                        let next = self
+                            .republisher
+                            .as_mut()
+                            .and_then(Republisher::flush_positions);
+                        self.reactor.arm_flush(next);
+                    }
                 }
                 let took = started.elapsed();
                 if took >= SLOW_STEP {
@@ -2658,6 +2666,7 @@ impl Server {
         // Before the write, so Steam's repeat of the clone never looks earlier than it.
         let clock = now();
         let pumped = republisher.forward(index);
+        self.reactor.arm_flush(republisher.flush_positions());
         if self.native.is_some() {
             let tapped = republisher.take_tapped();
             let player = republisher.pads.get(index).map(|vpad| vpad.player);
@@ -4893,6 +4902,10 @@ impl Server {
             self.native.is_some(),
             self.ports_off.keys().copied().collect(),
             self.rumble_off.iter().copied().collect(),
+            self.republisher
+                .as_ref()
+                .map(Republisher::flood_counters)
+                .unwrap_or_default(),
             self.held_by.is_some(),
         )
     }

@@ -311,6 +311,13 @@ impl Source {
         Ok(())
     }
 
+    /// Rumble levels a newer one replaced before the pad was written.
+    pub fn output_replaced(&self) -> u64 {
+        self.writer
+            .as_ref()
+            .map_or(0, crate::rumble_out::Writer::replaced)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

@@ -87,6 +87,9 @@ pub struct StateEvent {
     /// Seats whose pad plays no rumble, switched off by `rumble`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rumble_off: Vec<u32>,
+    /// What floods have cost each seat, by player; a seat that lost nothing is left out.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub flood: std::collections::BTreeMap<u32, crate::flood::Counters>,
     /// Whether every seat is held back from the game by `hold`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
@@ -146,6 +149,7 @@ impl StateEvent {
             native: false,
             ports_off: Vec::new(),
             rumble_off: Vec::new(),
+            flood: std::collections::BTreeMap::new(),
             held: false,
         }
     }

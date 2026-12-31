@@ -33,6 +33,10 @@ pub struct Sensor {
     timestamp_us: u64,
     /// Whether a sample has arrived (publishing zeroes implies freefall).
     seen: bool,
+    /// A reading changed since the last whole frame.
+    dirty: bool,
+    /// One sample per frame read and not yet taken: every one counts towards the turn (danstick#64).
+    fresh: Vec<Motion>,
 }
 
 impl Sensor {
@@ -55,6 +59,8 @@ impl Sensor {
             gyro: [0; 3],
             timestamp_us: 0,
             seen: false,
+            dirty: false,
+            fresh: Vec::new(),
         })
     }
 
@@ -85,6 +91,12 @@ impl Sensor {
             Err(error) => return Err(error),
         };
         for event in events {
+            if event.event_type() == EventType::SYNCHRONIZATION && self.dirty {
+                self.dirty = false;
+                self.fresh
+                    .push(self.scale.sample(self.accel, self.gyro, self.timestamp_us));
+                continue;
+            }
             if event.event_type() != EventType::ABSOLUTE {
                 continue;
             }
@@ -99,8 +111,14 @@ impl Sensor {
                 continue;
             }
             self.timestamp_us = stamp_us(&event);
+            self.dirty = true;
         }
         Ok(true)
+    }
+
+    /// Every frame read since the last take, oldest first.
+    pub fn take_samples(&mut self) -> std::vec::Drain<'_, Motion> {
+        self.fresh.drain(..)
     }
 }
 

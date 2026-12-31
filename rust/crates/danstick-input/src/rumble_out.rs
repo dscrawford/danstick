@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 struct Mailbox {
     next: Option<(u16, u16)>,
+    /// Levels a newer one replaced before they were written.
+    replaced: u64,
     chore_now: bool,
     closed: bool,
 }
@@ -101,8 +103,19 @@ impl Writer {
     /// Hand over the levels to send next, replacing any not yet sent. Never waits on the device.
     pub fn post(&self, low: u16, high: u16) {
         let (lock, ready) = &*self.shared;
-        lock.lock().unwrap_or_else(|e| e.into_inner()).next = Some((low, high));
+        {
+            let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if mailbox.next.replace((low, high)).is_some() {
+                mailbox.replaced += 1;
+            }
+        }
         ready.notify_one();
+    }
+
+    /// Levels a newer one replaced before the pad was written (danstick#64).
+    pub fn replaced(&self) -> u64 {
+        let (lock, _) = &*self.shared;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).replaced
     }
 
     /// Run the chore now rather than when it is next due (a pad that has just paired).
@@ -174,8 +187,10 @@ mod tests {
             writer.post(level, 0);
             std::thread::sleep(Duration::from_millis(1));
         }
+        let replaced = writer.replaced();
         drop(writer);
         let sent: Vec<_> = seen.try_iter().collect();
+        assert!(replaced > 200, "{replaced} replaced, of 300 posted");
         assert_eq!(
             sent.last().map(|s| s.0),
             Some((300, 0)),

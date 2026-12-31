@@ -145,3 +145,22 @@ fn rumble_off_is_omitted_when_every_seat_rumbles() {
         serde_json::json!([1, 3])
     );
 }
+
+#[test]
+fn flood_is_omitted_until_a_seat_has_lost_something() {
+    let mut event = StateEvent::new("idle", 4, Vec::new(), "x".to_owned(), 1, "mirror");
+    assert!(serde_json::to_value(&event)
+        .expect("serialises")
+        .get("flood")
+        .is_none());
+    event.flood.insert(
+        2,
+        danstick_core::flood::Counters {
+            positions_replaced: 7,
+            ..Default::default()
+        },
+    );
+    let value = serde_json::to_value(&event).expect("serialises");
+    assert_eq!(value["flood"]["2"]["positions_replaced"], 7);
+    assert_eq!(value["flood"]["2"]["output_replaced"], 0);
+}

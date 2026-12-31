@@ -664,3 +664,64 @@ fn rumble_at(level: u16) -> danstick_core::rumble::Rumble {
         ..Default::default()
     }
 }
+
+/// A's edges through a Puck's read loop in ms, with or without a rumble level every ms.
+fn puck_press_latencies(storm: bool) -> Option<(Vec<f64>, u64)> {
+    let mut fake = FakeHidraw::open()?;
+    let mut source = triton::Source::open(fake.slave.as_path()).expect("open");
+    let mut latencies = Vec::new();
+    for tick in 1..=300u64 {
+        if storm {
+            source
+                .rumble
+                .upload(1, rumble_at((tick as u16).wrapping_mul(211) | 1));
+            source.rumble.play(1, 1, tick);
+        }
+        let pressed = tick % 2 == 1;
+        let sent = std::time::Instant::now();
+        source.send_rumble(tick).expect("rumble");
+        let mut report = vec![REPORT_STATE];
+        report.extend_from_slice(&state(if pressed { BIT_A } else { 0 }, 0, 0, 0, 0, 0, 0));
+        fake.master.write_all(&report).expect("a press");
+        loop {
+            let events = fetch(&mut source).unwrap_or_default();
+            if keys(&events).iter().any(|&(code, value)| {
+                code == KeyCode::BTN_SOUTH.code() && value == i32::from(pressed)
+            }) {
+                latencies.push(sent.elapsed().as_secs_f64() * 1000.0);
+                break;
+            }
+            assert!(
+                sent.elapsed() < Duration::from_secs(1),
+                "press {tick} was lost"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    latencies.sort_by(f64::total_cmp);
+    Some((latencies, source.output_replaced()))
+}
+
+/// danstick#64, test 1: a rumble storm costs a Puck's press under a millisecond, and is counted.
+#[test]
+fn a_rumble_storm_costs_a_press_under_a_millisecond_and_every_level_replaced_is_counted() {
+    let Some((quiet, _)) = puck_press_latencies(false) else {
+        eprintln!("skipping: no usable /dev/ptmx here");
+        return;
+    };
+    let (storm, replaced) = puck_press_latencies(true).expect("a second pty");
+    let at =
+        |sorted: &[f64], fraction: f64| sorted[((sorted.len() - 1) as f64 * fraction) as usize];
+    eprintln!(
+        "RUMBLE STORM hidraw quiet p50={:.3} p95={:.3} | storm p50={:.3} p95={:.3} max={:.3} | {replaced} levels replaced",
+        at(&quiet, 0.5),
+        at(&quiet, 0.95),
+        at(&storm, 0.5),
+        at(&storm, 0.95),
+        at(&storm, 1.0),
+    );
+    assert_eq!(storm.len(), 300, "a press was lost");
+    assert!(at(&storm, 0.5) < at(&quiet, 0.5) + 1.0);
+    assert!(at(&storm, 0.95) < at(&quiet, 0.95) + 1.0);
+    assert!(replaced > 200, "{replaced} of 300 levels replaced");
+}

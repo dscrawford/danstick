@@ -366,6 +366,8 @@ pub struct Source {
     axes: BTreeMap<u16, i32>,
     hat: (i32, i32),
     motion: Option<Motion>,
+    /// One sample per report read and not yet taken (danstick#64).
+    fresh: Vec<Motion>,
     imu_tick: Option<u64>,
     /// Accumulated microseconds since reading started (wraps handled).
     imu_clock: u64,
@@ -386,6 +388,7 @@ impl Source {
             axes: BTreeMap::new(),
             hat: (0, 0),
             motion: None,
+            fresh: Vec::new(),
             imu_tick: None,
             imu_clock: 0,
             connected: false,
@@ -430,10 +433,22 @@ impl Source {
             self.imu_clock += (raw + period - last) % period;
         }
         self.imu_tick = Some(raw);
-        self.motion = Some(Motion {
+        let sample = Motion {
             timestamp_us: self.imu_clock,
             ..sample
-        });
+        };
+        self.motion = Some(sample);
+        self.fresh.push(sample);
+    }
+
+    /// Every report's motion read since the last take, oldest first.
+    pub fn take_motion(&mut self) -> std::vec::Drain<'_, Motion> {
+        self.fresh.drain(..)
+    }
+
+    /// Rumble levels a newer one replaced before the pad was written.
+    pub fn output_replaced(&self) -> u64 {
+        self.out.replaced()
     }
 
     pub fn fetch_events(&mut self, out: &mut Vec<InputEvent>) -> io::Result<()> {
