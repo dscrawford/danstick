@@ -85,11 +85,27 @@ impl Puck {
         })
     }
 
-    /// Whether the node holds fewer than `ring` unread reports.
-    fn has_room(&self, ring: usize) -> bool {
+    /// The bytes written to the node that its reader can read now.
+    fn unread(&self) -> Option<usize> {
         rustix::io::ioctl_fionread(&self.tail)
-            .map(|unread| (unread as usize) < ring * REPORT_BYTES)
-            .unwrap_or(false)
+            .ok()
+            .map(|unread| unread as usize)
+    }
+
+    /// The same once the pty has handed over everything it was written: asked of an empty node,
+    /// this is all that is still on its way to the reader.
+    fn unread_settled(&self) -> Option<usize> {
+        use rustix::event::{poll, PollFd, PollFlags};
+        let no_wait = rustix::time::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // A poll that finds a tty's input empty waits for the worker that moves written bytes.
+        let _ = poll(
+            &mut [PollFd::new(&self.tail, PollFlags::IN)],
+            Some(&no_wait),
+        );
+        self.unread()
     }
 }
 
@@ -234,6 +250,8 @@ struct Hand {
     mask: u32,
     /// The buttons in the last report the node took.
     delivered: u32,
+    /// An upper bound on the bytes the node was written and its reader has not read.
+    outstanding: usize,
     next: usize,
     pressed: bool,
     sequence: u8,
@@ -270,8 +288,45 @@ fn report(hand: &Hand, sticks: [i16; 4]) -> [u8; REPORT_BYTES] {
     state_report(hand.sequence, hand.mask, sticks, hand.imu_tick, hand.gyro)
 }
 
-fn write_report(puck: &Puck, bytes: &[u8; REPORT_BYTES], ring: usize) -> bool {
-    puck.has_room(ring) && matches!(rustix::io::write(&puck.master, bytes), Ok(REPORT_BYTES))
+/// The most a node may be owed, read or not. N_TTY hands a reader 4095 bytes at once and no
+/// more: 63 reports and all but a byte of the next, with every later read a byte out of step.
+const MOST_OUTSTANDING: usize = 48 * REPORT_BYTES;
+
+/// Hand the node a report, whole or not at all; false when its ring is full. `outstanding` is
+/// never less than what was written and not yet read.
+fn write_report(
+    puck: &Puck,
+    bytes: &[u8; REPORT_BYTES],
+    ring: usize,
+    outstanding: &mut usize,
+) -> bool {
+    let room = ring.min(MOST_OUTSTANDING / REPORT_BYTES) * REPORT_BYTES;
+    let Some(mut unread) = puck.unread() else {
+        return false;
+    };
+    if unread == 0 && *outstanding >= room {
+        // Unread counts only what the pty has passed on. With nothing unread it can be made to
+        // pass on the rest, and what is then unread is all there is.
+        let Some(settled) = puck.unread_settled() else {
+            return false;
+        };
+        unread = settled;
+        *outstanding = settled;
+    }
+    if unread >= room || *outstanding + REPORT_BYTES > MOST_OUTSTANDING {
+        return false;
+    }
+    let mut written = 0;
+    while written < REPORT_BYTES {
+        match rustix::io::write(&puck.master, &bytes[written..]) {
+            Ok(size) => written += size,
+            Err(_) if written == 0 => return false,
+            // Part of a report is in: the rest follows it, or every later report is out of step.
+            Err(_) => std::thread::yield_now(),
+        }
+    }
+    *outstanding += REPORT_BYTES;
+    true
 }
 
 /// Every pad's reports at the polling rate, until told to stop; then one last resting report.
@@ -294,6 +349,7 @@ fn generate(
             rng: Rng(0x9E37_79B9_7F4A_7C15 ^ (index as u64 + 1)),
             mask: 0,
             delivered: 0,
+            outstanding: 0,
             next: 0,
             pressed: false,
             sequence: 0,
@@ -360,7 +416,12 @@ fn generate(
                 [0; 4]
             };
             hand.sequence = hand.sequence.wrapping_add(1);
-            if write_report(puck, &report(hand, sticks), config.ring) {
+            if write_report(
+                puck,
+                &report(hand, sticks),
+                config.ring,
+                &mut hand.outstanding,
+            ) {
                 hand.delivered = hand.mask;
                 counters.reports.fetch_add(1, Ordering::Relaxed);
             } else {
@@ -393,7 +454,9 @@ fn generate(
         hand.sequence = hand.sequence.wrapping_add(1);
         let last = report(hand, sticks);
         let deadline = Instant::now() + Duration::from_millis(500);
-        while !write_report(puck, &last, config.ring) && Instant::now() < deadline {
+        while !write_report(puck, &last, config.ring, &mut hand.outstanding)
+            && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
