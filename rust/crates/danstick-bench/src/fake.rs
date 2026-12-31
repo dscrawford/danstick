@@ -20,8 +20,8 @@ use danstick_input::{triton, IdentityMode, Pad, Republisher, VirtualPad};
 
 use crate::alloc;
 use crate::common::{
-    now_ns, process_cpu_ns, sleep_until, threads, Config, Consumer, Motion, PadRun, Point, Rng,
-    Rumbled, Run, Seen, Sent, Snapshot,
+    now_ns, process_cpu_ns, sleep_until, threads, throttled_us, Config, Consumer, Motion, PadRun,
+    Point, Rng, Rumbled, Run, Seen, Sent, Snapshot,
 };
 
 pub const REPORT_BYTES: usize = 64;
@@ -115,6 +115,7 @@ pub fn snapshot(counters: &Counters) -> Snapshot {
         events: counters.events.load(Ordering::Relaxed),
         frames: counters.frames.load(Ordering::Relaxed),
         waits: counters.waits.load(Ordering::Relaxed),
+        throttled_us: throttled_us(),
     }
 }
 

@@ -63,7 +63,43 @@ pub fn axes(budgets: &Value) -> Result<Axes, String> {
     Ok(axes)
 }
 
-fn judge(budgets: &Value, record: &Value, timed: bool, said: &mut Vec<String>) {
+fn budget_of<'a>(budgets: &'a Value, record: &Value) -> Option<&'a Value> {
+    entries(budgets).iter().find(|entry| {
+        ["pads", "rate_hz", "streams"]
+            .iter()
+            .all(|axis| entry[axis] == record[axis])
+    })
+}
+
+/// How many times a point over its latency limit is run before the sweep moves on.
+pub const ATTEMPTS: u32 = 3;
+
+/// How one run of a point stands against its latency limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// Under the limit, or the point has none.
+    Inside,
+    /// Over it in a window the kernel throttled this cgroup in, which says nothing of danstick.
+    Stalled,
+    /// Over it with nothing else to blame.
+    Over,
+}
+
+pub fn pace(budgets: &Value, record: &Value) -> Pace {
+    let limit = budget_of(budgets, record).and_then(|budget| budget["p99_ms_below"].as_f64());
+    match (limit, record["latency_ms"]["p99"].as_f64()) {
+        (Some(limit), Some(p99)) if p99 >= limit => {
+            if record["cgroup_throttled_ms"].as_f64().unwrap_or(0.0) > 0.0 {
+                Pace::Stalled
+            } else {
+                Pace::Over
+            }
+        }
+        _ => Pace::Inside,
+    }
+}
+
+fn judge(budgets: &Value, record: &Value, said: &mut Vec<String>) {
     if let Some(why) = record.get("skipped") {
         said.push(format!("did not run: {why}"));
         return;
@@ -85,12 +121,7 @@ fn judge(budgets: &Value, record: &Value, timed: bool, said: &mut Vec<String>) {
     if record["latency_ms"]["n"].as_u64().unwrap_or(0) == 0 {
         said.push("no press was timed".to_owned());
     }
-    let budget = entries(budgets).iter().find(|entry| {
-        ["pads", "rate_hz", "streams"]
-            .iter()
-            .all(|axis| entry[axis] == record[axis])
-    });
-    let Some(budget) = budget else {
+    let Some(budget) = budget_of(budgets, record) else {
         said.push("no budget for this point".to_owned());
         return;
     };
@@ -105,35 +136,59 @@ fn judge(budgets: &Value, record: &Value, timed: bool, said: &mut Vec<String>) {
             )),
         }
     }
-    if let Some(limit) = budget["p99_ms_below"].as_f64().filter(|_| timed) {
-        match record["latency_ms"]["p99"].as_f64() {
-            Some(p99) if p99 < limit => {}
-            Some(p99) => said.push(format!(
-                "p99 press latency {p99} ms is not under {limit} ms"
-            )),
-            None => said.push("no p99 press latency".to_owned()),
-        }
-    }
 }
 
-/// Everything wrong with these records, a line each; empty when the sweep is inside its budgets.
-/// Latency limits are judged only when `timed`: an unoptimized build is too slow to hold to one.
-pub fn failures(budgets: &Value, records: &[Value], timed: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    for record in records {
-        let mut said = Vec::new();
-        judge(budgets, record, timed, &mut said);
+/// What a checked sweep came to.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Verdict {
+    /// Everything outside its budget, a line each.
+    pub failures: Vec<String>,
+    /// Latency limits no run could be held to, a line each.
+    pub unjudged: Vec<String>,
+}
+
+fn point_of(record: &Value) -> [&Value; 4] {
+    ["pads", "rate_hz", "streams", "consumer"].map(|axis| &record[axis])
+}
+
+/// Judge a sweep's records, where a point run again follows its earlier runs. Losses and counts
+/// are held to in every run; a latency limit is met by any run under it, and only when `timed`.
+pub fn verdict(budgets: &Value, records: &[Value], timed: bool) -> Verdict {
+    let mut out = Verdict::default();
+    for runs in records.chunk_by(|a, b| point_of(a) == point_of(b)) {
+        let [pads, rate, streams, consumer] = point_of(&runs[0]);
         let name = format!(
-            "{} pads {} Hz {} {}",
-            record["pads"],
-            record["rate_hz"],
-            record["streams"].as_str().unwrap_or("?"),
-            record["consumer"].as_str().unwrap_or("?"),
+            "{pads} pads {rate} Hz {} {}",
+            streams.as_str().unwrap_or("?"),
+            consumer.as_str().unwrap_or("?"),
         );
-        out.extend(said.into_iter().map(|what| format!("{name}: {what}")));
+        let mut said = Vec::new();
+        for run in runs {
+            judge(budgets, run, &mut said);
+        }
+        out.failures
+            .extend(said.into_iter().map(|what| format!("{name}: {what}")));
+        let paces: Vec<Pace> = runs.iter().map(|run| pace(budgets, run)).collect();
+        if !timed || paces.contains(&Pace::Inside) {
+            continue;
+        }
+        let p99s: Vec<String> = runs
+            .iter()
+            .map(|run| run["latency_ms"]["p99"].to_string())
+            .collect();
+        let p99s = p99s.join(", ");
+        if paces.contains(&Pace::Over) {
+            out.failures.push(format!(
+                "{name}: p99 press latency was {p99s} ms, never under its limit"
+            ));
+        } else {
+            out.unjudged.push(format!(
+                "{name}: p99 press latency was {p99s} ms, each time with this cgroup throttled"
+            ));
+        }
     }
     if records.is_empty() {
-        out.push("no point ran".to_owned());
+        out.failures.push("no point ran".to_owned());
     }
     out
 }
@@ -154,6 +209,10 @@ mod tests {
                  "max": {"allocs_per_report": 20.0}, "p99_ms_below": 16.7},
             ],
         })
+    }
+
+    fn failures(budgets: &Value, records: &[Value], timed: bool) -> Vec<String> {
+        verdict(budgets, records, timed).failures
     }
 
     fn record(pads: u64, streams: &str) -> Value {
@@ -220,6 +279,41 @@ mod tests {
         let mut unbudgeted = record(4, "buttons");
         unbudgeted["latency_ms"]["p99"] = json!(40.0);
         assert!(failures(&budgets(), &[unbudgeted], true).is_empty());
+    }
+
+    fn slow(p99: f64, throttled_ms: f64) -> Value {
+        let mut slow = record(16, "all");
+        slow["latency_ms"]["p99"] = json!(p99);
+        slow["cgroup_throttled_ms"] = json!(throttled_ms);
+        slow
+    }
+
+    #[test]
+    fn a_slow_run_is_forgiven_by_a_run_under_the_limit() {
+        let runs = [slow(20.0, 0.0), slow(30.0, 0.0), record(16, "all")];
+        assert_eq!(verdict(&budgets(), &runs, true), Verdict::default());
+        assert_eq!(failures(&budgets(), &runs[..2], true).len(), 1);
+    }
+
+    #[test]
+    fn a_run_slow_while_throttled_is_unjudged_unless_another_was_slow_unthrottled() {
+        assert_eq!(pace(&budgets(), &slow(20.0, 35.5)), Pace::Stalled);
+        assert_eq!(pace(&budgets(), &slow(20.0, 0.0)), Pace::Over);
+        assert_eq!(pace(&budgets(), &slow(2.0, 35.5)), Pace::Inside);
+        let stalled = verdict(&budgets(), &[slow(20.0, 35.5), slow(18.0, 1.0)], true);
+        assert_eq!((stalled.failures.len(), stalled.unjudged.len()), (0, 1));
+        let mixed = verdict(&budgets(), &[slow(20.0, 35.5), slow(18.0, 0.0)], true);
+        assert_eq!((mixed.failures.len(), mixed.unjudged.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_count_over_its_budget_in_any_run_fails() {
+        let mut dear = record(16, "all");
+        dear["allocs_per_report"] = json!(21.0);
+        assert_eq!(
+            failures(&budgets(), &[dear, record(16, "all")], true).len(),
+            1
+        );
     }
 
     #[test]

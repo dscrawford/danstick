@@ -148,6 +148,8 @@ pub struct Snapshot {
     pub events: u64,
     pub frames: u64,
     pub waits: u64,
+    /// Microseconds the kernel has held this process's cgroups back for being over a CPU quota.
+    pub throttled_us: u64,
 }
 
 /// What the motion client heard, for one DSU slot.
@@ -235,6 +237,29 @@ pub fn threads(prefixes: &[&str]) -> (u64, u64) {
         }
     }
     (cpu, rw)
+}
+
+/// Microseconds this process's cgroup and those above it have been throttled, 0 where unknown.
+pub fn throttled_us() -> u64 {
+    let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let own = own
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .unwrap_or("/");
+    let mut group = std::path::Path::new("/sys/fs/cgroup").join(own.trim_start_matches('/'));
+    let mut total = 0;
+    while group.starts_with("/sys/fs/cgroup") {
+        let stat = std::fs::read_to_string(group.join("cpu.stat")).unwrap_or_default();
+        total += stat
+            .lines()
+            .find_map(|line| line.strip_prefix("throttled_usec "))
+            .and_then(|count| count.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        if !group.pop() {
+            break;
+        }
+    }
+    total
 }
 
 pub fn process_cpu_ns() -> u64 {

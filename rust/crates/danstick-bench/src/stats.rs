@@ -141,6 +141,10 @@ pub fn record(point: Point, config: &Config, run: &Run) -> Value {
         "fake_ring_dropped_reports": sum(|pad| pad.ring_dropped_reports),
         "fake_ring_lost_presses": sum(|pad| pad.ring_lost),
         "fake_desync_events": sum(|pad| pad.unexpected_events),
+        "cgroup_throttled_ms": round(
+            after.throttled_us.saturating_sub(before.throttled_us) as f64 / 1e3,
+            1,
+        ),
     });
     merge(&mut record, fields);
 

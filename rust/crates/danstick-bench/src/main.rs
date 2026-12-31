@@ -207,10 +207,14 @@ fn sweep(args: &[String]) -> Result<bool, String> {
             }
         }
     }
+    // An unoptimized loop falls behind 16 pads at 1 kHz, so only its counts are judged.
+    let timed = !cfg!(debug_assertions);
     let started = Instant::now();
     let mut records = Vec::new();
-    for (index, point) in points.iter().copied().enumerate() {
-        let record = if budget.is_some_and(|budget| started.elapsed() > budget) {
+    let mut index = 0;
+    let mut attempt = 1;
+    while let Some(point) = points.get(index).copied() {
+        let mut record = if budget.is_some_and(|budget| started.elapsed() > budget) {
             stats::skipped(point, &config, "the sweep's time budget ran out")
         } else if !uinput {
             stats::skipped(point, &config, "/dev/uinput is not writable here")
@@ -244,9 +248,24 @@ fn sweep(args: &[String]) -> Result<bool, String> {
                 .map(|why| format!(" (skipped: {why})"))
                 .unwrap_or_default()
         );
+        // A point over its latency limit is run again: one stalled window is the box, three are not.
+        let again = budgets.as_ref().is_some_and(|(budgets, _)| {
+            timed
+                && attempt < check::ATTEMPTS
+                && check::pace(budgets, &record) != check::Pace::Inside
+        });
+        if budgets.is_some() {
+            record["attempt"] = attempt.into();
+        }
         writeln!(jsonl, "{record}").map_err(|error| error.to_string())?;
         let _ = jsonl.flush();
         records.push(record);
+        if again {
+            attempt += 1;
+        } else {
+            index += 1;
+            attempt = 1;
+        }
     }
     if let Some(to) = md {
         std::fs::write(&to, stats::table(&records)).map_err(|error| format!("{to}: {error}"))?;
@@ -254,21 +273,24 @@ fn sweep(args: &[String]) -> Result<bool, String> {
     let Some((budgets, _)) = budgets else {
         return Ok(true);
     };
-    // An unoptimized loop falls behind 16 pads at 1 kHz, so only its counts are judged.
-    let timed = !cfg!(debug_assertions);
     if !timed {
         eprintln!("check: an unoptimized build, so latency is not judged; counts and losses are");
     }
-    let failures = check::failures(&budgets, &records, timed);
-    for failure in &failures {
+    let verdict = check::verdict(&budgets, &records, timed);
+    for unjudged in &verdict.unjudged {
+        eprintln!("check: NOT JUDGED {unjudged}");
+    }
+    for failure in &verdict.failures {
         eprintln!("check: FAILED {failure}");
     }
     eprintln!(
-        "check: {} points, {} outside the budgets",
+        "check: {} points in {} runs, {} outside the budgets, {} latency limits not judged",
+        points.len(),
         records.len(),
-        failures.len()
+        verdict.failures.len(),
+        verdict.unjudged.len()
     );
-    Ok(failures.is_empty())
+    Ok(verdict.failures.is_empty())
 }
 
 fn main() -> std::process::ExitCode {

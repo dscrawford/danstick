@@ -36,16 +36,26 @@ A point fails when:
   - `rw_syscalls_per_report`: read- and write-family syscalls of the loop and output threads;
   - `allocs_per_report_beyond_wakes`: their allocations, less one for each loop wake;
   - `wakes_per_report`: `epoll_wait` returns, budgeted at 1 pad only;
-- `latency_ms.p99` is not under `p99_ms_below`: 16.7 ms, one 60 Hz frame, at 16 pads x 1 kHz `all`.
+- `latency_ms.p99` is not under `p99_ms_below` (16.7 ms, one 60 Hz frame, at 16 pads x 1 kHz
+  `all`) in any of up to three runs of the point.
 
 Why not allocations and syscalls per report as they are: the loop makes one allocation and one
 `epoll_wait` a wake, and how many reports share a wake is the scheduler's choice. The same presses
 cost 1.45 allocations a report at 1 pad, 0.68 at 4 and 0.53 at 16. The counts above do not move
 with it (0.400 at all three), and at 1 pad a report cannot share a wake with another pad's.
-In every run here load only lowered them: a loop that falls behind reads two reports in one wake.
+Load moves them little: a loop that falls behind reads several reports in one wake, which saves
+syscalls and now and then grows a buffer. The worst seen was 8% up (0.432 against 0.400), in a
+window where the cgroup was throttled for a quarter of it.
 
-Latency is the loose one. At 16 pads x 1 kHz `all`, release, the p99 here was 0.65-8.4 ms on a
-4-CPU box at load average 18-26, so the limit is 2x the worst seen and 13x or more a quiet run.
+Latency is the loose one. At 16 pads x 1 kHz `all`, release, on a 4-CPU box at load average
+17-26, the p99 was 0.46-2.7 ms in windows the kernel left alone: the limit is 6x the worst of
+those. That box's cgroup has a CPU quota, and while it is throttled every thread stops for tens
+of milliseconds: two of five runs of the check read 17.7-24.1 ms there with the loop using under
+a third of a core. So a point over its limit is run again, up to three runs, and any run under
+the limit passes it. A run over the limit while `cgroup_throttled_ms` is above zero is the box,
+not danstick: if every run was one, the limit is reported `NOT JUDGED` and does not fail. Losses
+and counts are held to in every run. A GitHub runner has no such quota, so there the limit is
+always judged; that is read from how runners are built, not measured.
 An unoptimized build falls behind at 16 pads (p99 26.8 ms), so a debug build is told so on stderr
 and judged on counts and losses only: run the test with `--release` to judge latency.
 
