@@ -3309,7 +3309,9 @@ fn a_pads_own_keyboard_never_takes_the_keyboard_seat() {
     );
     key(&mut keyboard, KeyCode::KEY_SPACE.0, 0);
 
-    // Seated, the pad's keyboard holding space is still nobody.
+    // Seated, the pad's keyboard holding space is still nobody. `hold_until_claimed` holds 0.6 s.
+    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 4, "hold": 0.25}));
+    daemon.pump(0.5);
     let claim = daemon.hold_until_claimed(&mut pad, |e| e["name"] != KEYBOARD_SEAT_NAME);
     assert_eq!(claim["player"], 1, "{claim}");
     daemon.events.clear();
