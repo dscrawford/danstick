@@ -1,9 +1,7 @@
 //! How long a game waits on a clone to take its rumble (danstick#70).
 //!
-//! A game's `EVIOCSFF` on a uinput clone blocks the game's thread until danstick
-//! answers `UI_BEGIN_FF_UPLOAD`/`UI_END_FF_UPLOAD`. Through Wine (XInputSetState)
-//! that thread may be the one reading input, so the round trip must stay well
-//! under a millisecond, quiet or while the pad floods danstick with input.
+//! A game's `EVIOCSFF` blocks its thread until danstick answers the upload, and
+//! under Wine that thread may be the one reading input.
 
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
@@ -190,7 +188,7 @@ fn open_as_a_game(node: &str) -> Device {
     }
 }
 
-/// Phases while `input` is set to each rate (reports per second, 0 for none), with the clone answering.
+/// One phase per input rate (reports a second, 0 for none).
 fn costs(game: &Game, input: &AtomicU64, rates: &[u64]) -> Vec<(u64, Cost)> {
     rates
         .iter()
