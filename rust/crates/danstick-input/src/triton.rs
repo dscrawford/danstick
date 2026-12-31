@@ -1,9 +1,10 @@
 //! The 2026 Steam Controller, driven directly via HID protocol.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use evdev::{AbsInfo, AbsoluteAxisCode, EventType, InputEvent, KeyCode};
@@ -357,6 +358,34 @@ pub fn live_signature() -> Vec<PathBuf> {
     slots(true).into_iter().map(|pad| pad.path).collect()
 }
 
+/// The live slots as somebody last probed them, for a caller that must not block on the probe.
+static KNOWN_LIVE: Mutex<Option<BTreeSet<PathBuf>>> = Mutex::new(None);
+
+/// Tell [`slots_known`] which slots answered, or `None` to have it probe for itself again.
+pub fn set_known_live(live: Option<BTreeSet<PathBuf>>) {
+    *KNOWN_LIVE.lock().unwrap_or_else(PoisonError::into_inner) = live;
+}
+
+/// The live slots: the last answer given to [`set_known_live`], or a probe when there is none.
+pub fn slots_known() -> Vec<Pad> {
+    let known = KNOWN_LIVE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    slots(false)
+        .into_iter()
+        .filter(|pad| live_among(known.as_ref(), &pad.path, slot_is_live))
+        .collect()
+}
+
+fn live_among(
+    known: Option<&BTreeSet<PathBuf>>,
+    node: &Path,
+    probe: impl Fn(&Path) -> bool,
+) -> bool {
+    known.map_or_else(|| probe(node), |known| known.contains(node))
+}
+
 pub fn owns(pad: &Pad) -> bool {
     pad.vid == VENDOR
         && PRODUCTS.contains(&pad.pid)
@@ -636,5 +665,27 @@ impl AsRawFd for Source {
 impl AsFd for Source {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.fd.as_fd()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_known_answer_is_read_without_probing_and_none_probes() {
+        let node = Path::new("/dev/hidraw3");
+        let probed = Cell::new(0);
+        let probe = |_: &Path| {
+            probed.set(probed.get() + 1);
+            true
+        };
+        let known = BTreeSet::from([node.to_path_buf()]);
+        assert!(live_among(Some(&known), node, probe));
+        assert!(!live_among(Some(&BTreeSet::new()), node, probe));
+        assert_eq!(probed.get(), 0, "a known answer still probed");
+        assert!(live_among(None, node, probe));
+        assert_eq!(probed.get(), 1);
     }
 }
