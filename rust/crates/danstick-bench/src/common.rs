@@ -188,6 +188,11 @@ pub struct PadRun {
     pub ring_dropped_reports: u64,
     pub clone_dropped: u64,
     pub position_updates: u64,
+    /// Frames the clone's reader saw in the window, and those of them that moved an axis.
+    pub clone_frames: u64,
+    pub position_frames: u64,
+    /// What the seat's own counters say floods cost it, over the whole run.
+    pub flood: danstick_core::flood::Counters,
     pub last_position: Option<i32>,
     pub expected_position: Option<i32>,
     pub unexpected_events: u64,

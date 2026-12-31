@@ -28,6 +28,7 @@ pub const REPORT_BYTES: usize = 64;
 const REPORT_STATE: u8 = 0x42;
 const RUMBLE_REPORT_BYTES: usize = 10;
 const RUMBLE_REPORT: u8 = 0x80;
+const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 const ABS_X: u16 = 0;
@@ -219,6 +220,7 @@ fn serve(
             match what {
                 Watched::Source(index) => {
                     let pumped = republisher.forward(index);
+                    reactor.arm_flush(republisher.flush_positions());
                     counters
                         .events
                         .fetch_add(pumped.events as u64, Ordering::Relaxed);
@@ -236,6 +238,11 @@ fn serve(
                     reactor.take_tick();
                     republisher.flush_debounce();
                     republisher.tick_rumble();
+                }
+                Watched::Flush => {
+                    reactor.take_flush();
+                    let next = republisher.flush_positions();
+                    reactor.arm_flush(next);
                 }
                 _ => {}
             }
@@ -558,6 +565,9 @@ struct Heard {
     /// Per clone, events the generator never causes: the pty handed over a report out of step.
     unexpected: Vec<u64>,
     position_updates: Vec<u64>,
+    /// Per clone, frames read in the window, and those of them that moved an axis.
+    frames: Vec<u64>,
+    position_frames: Vec<u64>,
     last_position: Vec<Option<i32>>,
     motion: [Motion; dsu::MAX_SLOTS],
 }
@@ -622,6 +632,8 @@ fn consume(
         seen: clones.iter().map(|_| Vec::with_capacity(4096)).collect(),
         unexpected: vec![0; clones.len()],
         position_updates: vec![0; clones.len()],
+        frames: vec![0; clones.len()],
+        position_frames: vec![0; clones.len()],
         last_position: vec![None; clones.len()],
         motion: [Motion::default(); dsu::MAX_SLOTS],
     };
@@ -631,6 +643,8 @@ fn consume(
         tv_sec: 0,
         tv_nsec: 20_000_000,
     };
+    // Per clone, whether the frame being read has any event yet, and any axis.
+    let mut open = vec![(false, false); clones.len()];
     let mut buffer = [0u8; RECORD_BYTES * 170];
     loop {
         let stopping = stop.load(Ordering::Relaxed);
@@ -678,6 +692,16 @@ fn consume(
                     let code = u16::from_ne_bytes([event[18], event[19]]);
                     let value = i32::from_ne_bytes([event[20], event[21], event[22], event[23]]);
                     heard.unexpected[index] += u64::from(is_unexpected(&keys, kind, code, value));
+                    let (any_event, any_axis) = &mut open[index];
+                    if kind == EV_SYN {
+                        let counted = measuring.load(Ordering::Relaxed);
+                        heard.frames[index] += u64::from(*any_event && counted);
+                        heard.position_frames[index] += u64::from(*any_axis && counted);
+                        (*any_event, *any_axis) = (false, false);
+                    } else {
+                        *any_event = true;
+                        *any_axis |= kind == EV_ABS;
+                    }
                     match kind {
                         EV_KEY => heard.seen[index].push(Seen {
                             code,
@@ -835,6 +859,9 @@ pub fn run(point: Point, config: &Config) -> std::io::Result<Run> {
         run.clone_dropped = seats[index].dropped;
         run.unexpected_events = heard.unexpected[index];
         run.position_updates = heard.position_updates[index];
+        run.clone_frames = heard.frames[index];
+        run.position_frames = heard.position_frames[index];
+        run.flood = seats[index].flood_counters();
         run.last_position = heard.last_position[index];
         if let Some(motion) = run.motion.as_mut() {
             let client = heard.motion[index];

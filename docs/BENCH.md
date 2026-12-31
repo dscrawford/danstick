@@ -15,8 +15,22 @@ and the flake's package never compiles it. Name it with `-p danstick-bench` (or 
 One JSON line a point on stdout, or appended to `--jsonl PATH`; `--md PATH` writes the table.
 Fake mode (the default) needs no `/dev/uinput`: a pty stands in for each pad's hidraw node and a
 pipe for each clone, with the real `triton::Source`, `Reactor`, `Republisher` and DSU server
-between them. A point is pads x reports a second x stream x consumer, and a press is tapped in
+between them. The loop arms the reactor's flush timer from `Republisher::flush_positions` as
+`Server::run` does, so positions leave through the one-slot mailbox and its 10 ms gap, and motion
+through the sum (`docs/EVENTS.md`, "What a flood cost"). The pad is a Triton, so rumble goes
+through `rumble_out`; an evdev pad's `ff_out` writer is reached in uinput mode only. A point is pads x reports a second x stream x consumer, and a press is tapped in
 every stream, so each row is press latency while that stream floods.
+
+What a record says of a flood: `flood` is the seats' own counters summed over the pads for the
+whole run (`positions_replaced`, `positions_stale`, `motion_summed`, `output_replaced`,
+`clone_dropped`); `clone_frames_per_s_per_pad` is frames a clone's reader saw in the window and
+`positions.frames_per_s_per_pad` those of them that moved an axis. A press takes the sticks'
+newest positions with it, so with `--press-hz 100` a pad's clone sees up to 100 position frames
+a second from presses and up to 100 more from the gap.
+
+The fake node never holds more than 48 reports the source has not read: N_TTY hands a reader
+4095 bytes at once, and a 64-byte report split there leaves every later read a byte out of step
+until the node runs dry. A report over that bound is refused as a full ring refuses it.
 
 ## The fast tier: the stress check
 

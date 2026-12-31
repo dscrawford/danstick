@@ -137,6 +137,14 @@ pub fn record(point: Point, config: &Config, run: &Run) -> Value {
         "rw_syscalls_per_report": ratio(rw, reports),
         "syscalls_per_report": ratio(rw + waits, reports),
         "wakes_per_report": ratio(waits, reports),
+        "clone_frames_per_s_per_pad": round(sum(|pad| pad.clone_frames) as f64 / wall_s / pads, 1),
+        "flood": {
+            "positions_replaced": sum(|pad| pad.flood.positions_replaced),
+            "positions_stale": sum(|pad| pad.flood.positions_stale),
+            "motion_summed": sum(|pad| pad.flood.motion_summed),
+            "output_replaced": sum(|pad| pad.flood.output_replaced),
+            "clone_dropped": sum(|pad| pad.flood.clone_dropped),
+        },
         "clone_dropped_frames": sum(|pad| pad.clone_dropped),
         "fake_ring_dropped_reports": sum(|pad| pad.ring_dropped_reports),
         "fake_ring_lost_presses": sum(|pad| pad.ring_lost),
@@ -159,6 +167,8 @@ pub fn record(point: Point, config: &Config, run: &Run) -> Value {
         record["positions"] = json!({
             "updates_per_s_per_pad":
                 round(sum(|pad| pad.position_updates) as f64 / wall_s / pads, 1),
+            "frames_per_s_per_pad":
+                round(sum(|pad| pad.position_frames) as f64 / wall_s / pads, 1),
             "final_matches": settled,
         });
     }
@@ -247,6 +257,20 @@ fn remarks(record: &Value) -> String {
             "ring dropped {}",
             count("fake_ring_dropped_reports")
         ));
+    }
+    let flood = |name: &str| record["flood"][name].as_u64().unwrap_or(0);
+    if flood("positions_replaced") > 0 {
+        said.push(format!(
+            "positions replaced {} ({} stale)",
+            flood("positions_replaced"),
+            flood("positions_stale")
+        ));
+    }
+    if flood("motion_summed") > 0 {
+        said.push(format!("motion summed {}", flood("motion_summed")));
+    }
+    if flood("output_replaced") > 0 {
+        said.push(format!("rumble replaced {}", flood("output_replaced")));
     }
     if count("clone_dropped_frames") > 0 {
         said.push(format!("clone refused {}", count("clone_dropped_frames")));
