@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Run a command seeing a fabricated machine (tools/fake_input_tree.py) at /sys, /run/udev and /dev.
+# usage: tools/in-fake-tree ROOT command [args]   (needs root: it unshares a mount namespace)
+set -euo pipefail
+root="$(realpath "$1")"; shift
+export FAKE_TREE_ROOT="$root"
+# On NixOS the tools themselves are reached through /run.
+PATH="$(realpath /run/current-system/sw/bin 2>/dev/null || echo /usr/bin):$PATH"
+# libudev refuses a /sys that is not sysfs unless told not to look.
+export SYSTEMD_DEVICE_VERIFY_SYSFS=0
+exec unshare -m bash -c '
+  set -euo pipefail
+  root="$FAKE_TREE_ROOT"
+  mount --make-rprivate /
+  mkdir -p "$root/old/run" "$root/old/dev"
+  mount --bind /run "$root/old/run"
+  mount --rbind /dev "$root/old/dev"
+  mount -t tmpfs none /run
+  for entry in "$root"/old/run/* "$root/run/udev"; do ln -s "$entry" "/run/$(basename "$entry")"; done
+  mount -t tmpfs none /dev
+  for entry in "$root"/old/dev/*; do ln -s "$entry" "/dev/$(basename "$entry")"; done
+  cp -r "$root"/dev/. /dev/
+  mount --bind "$root/sys" /sys
+  exec "$@"
+' in-fake-tree "$@"
