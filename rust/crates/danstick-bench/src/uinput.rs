@@ -158,7 +158,7 @@ fn serve(
             match what {
                 Watched::Source(index) => {
                     let pumped = republisher.forward(index);
-                    reactor.arm_flush(republisher.flush_positions());
+                    reactor.arm_flush_by(republisher.position_wait(index));
                     counters
                         .events
                         .fetch_add(pumped.events as u64, Ordering::Relaxed);

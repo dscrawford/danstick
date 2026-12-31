@@ -220,14 +220,20 @@ fn serve(
             match what {
                 Watched::Source(index) => {
                     let pumped = republisher.forward(index);
-                    reactor.arm_flush(republisher.flush_positions());
+                    reactor.arm_flush_by(republisher.position_wait(index));
                     counters
                         .events
                         .fetch_add(pumped.events as u64, Ordering::Relaxed);
                     counters
                         .frames
                         .fetch_add(pumped.frames as u64, Ordering::Relaxed);
-                    server.publish_seated(&republisher.pads);
+                    if republisher
+                        .pads
+                        .get(index)
+                        .is_some_and(danstick_daemon::dsu::has_slot)
+                    {
+                        server.publish_seated(&republisher.pads);
+                    }
                 }
                 Watched::Clone(index) => republisher.feedback(index),
                 Watched::Dsu => {

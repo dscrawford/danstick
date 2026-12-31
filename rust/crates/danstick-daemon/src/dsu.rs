@@ -228,6 +228,11 @@ fn port_of(vpad: &VirtualPad) -> Port {
     port_for(vpad.player, has_motion)
 }
 
+/// Whether a seat is one of the few a client can be told about: only its reads change a packet.
+pub fn has_slot(vpad: &VirtualPad) -> bool {
+    (slot_of(vpad.player) as usize) < MAX_SLOTS
+}
+
 /// The DSU slot a player's pad is described at.
 fn slot_of(player: u32) -> u8 {
     player.saturating_sub(1) as u8

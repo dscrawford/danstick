@@ -1,7 +1,9 @@
 //! One epoll set over every descriptor.
 
+use std::cell::Cell;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::time::{Duration, Instant};
 
 use rustix::event::epoll;
 use rustix::time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec};
@@ -104,6 +106,8 @@ pub struct Reactor {
     epoll: OwnedFd,
     tick: OwnedFd,
     flush: OwnedFd,
+    /// When the flush timer fires, so a wake that needs it no sooner makes no syscall.
+    flush_at: Cell<Option<Instant>>,
     // Fixed buffer, not a Vec: a cleared Vec has length 0, and rustix reads length not capacity.
     raw: [MaybeUninit<epoll::Event>; MAX_READY],
 }
@@ -154,6 +158,7 @@ impl Reactor {
             epoll,
             tick,
             flush,
+            flush_at: Cell::new(None),
             raw: [MaybeUninit::uninit(); MAX_READY],
         })
     }
@@ -211,6 +216,7 @@ impl Reactor {
 impl Reactor {
     /// Report [`Watched::Flush`] once, `after` from now; `None` calls it off.
     pub fn arm_flush(&self, after: Option<std::time::Duration>) {
+        self.flush_at.set(after.map(|after| Instant::now() + after));
         let zero = Timespec {
             tv_sec: 0,
             tv_nsec: 0,
@@ -230,8 +236,21 @@ impl Reactor {
         );
     }
 
+    /// [`Reactor::arm_flush`], but only ever sooner: one pad's wait never puts off another's.
+    pub fn arm_flush_by(&self, after: Option<Duration>) {
+        let Some(after) = after else {
+            return;
+        };
+        let by = Instant::now() + after;
+        if self.flush_at.get().is_some_and(|at| at <= by) {
+            return;
+        }
+        self.arm_flush(Some(after));
+    }
+
     /// Consume the flush timer's report, so it is not made again.
     pub fn take_flush(&self) {
+        self.flush_at.set(None);
         let mut buffer = [0u8; 8];
         let _ = rustix::io::read(&self.flush, &mut buffer);
     }
@@ -325,6 +344,42 @@ mod tests {
             reactor.ready_now().expect("a look").is_empty(),
             "called off"
         );
+    }
+
+    #[test]
+    fn a_flush_asked_for_by_one_pad_is_never_put_off_by_another() {
+        let mut reactor = Reactor::new(Duration::from_secs(3600)).expect("a reactor");
+        reactor.arm_flush_by(Some(Duration::from_millis(3)));
+        reactor.arm_flush_by(Some(Duration::from_secs(60)));
+        reactor.arm_flush_by(None);
+        let started = std::time::Instant::now();
+        let ready: Vec<Watched> = reactor.wait().expect("a wait").iter().collect();
+        assert_eq!(ready, [Watched::Flush]);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the later ask won"
+        );
+        reactor.take_flush();
+
+        reactor.arm_flush_by(Some(Duration::from_secs(60)));
+        reactor.arm_flush_by(Some(Duration::from_millis(3)));
+        let started = std::time::Instant::now();
+        let ready: Vec<Watched> = reactor.wait().expect("a wait").iter().collect();
+        assert_eq!(ready, [Watched::Flush]);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the sooner ask lost"
+        );
+        reactor.take_flush();
+
+        // A full pass says exactly when, later or not at all.
+        reactor.arm_flush_by(Some(Duration::from_millis(2)));
+        reactor.arm_flush(None);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(reactor.ready_now().expect("a look").is_empty());
+        reactor.arm_flush_by(Some(Duration::from_millis(1)));
+        std::thread::sleep(Duration::from_millis(3));
+        assert_eq!(reactor.ready_now().expect("a look").iter().count(), 1);
     }
 
     #[test]

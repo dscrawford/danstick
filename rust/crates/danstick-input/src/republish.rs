@@ -291,6 +291,17 @@ impl Republisher {
         out
     }
 
+    /// How long until one pad's waiting positions are due. The others' are the flush timer's.
+    pub fn position_wait(&self, index: usize) -> Option<Duration> {
+        let due = self
+            .pads
+            .get(index)
+            .filter(|vpad| !vpad.gone)?
+            .positions
+            .due_ms()?;
+        Some(Duration::from_millis(due.saturating_sub(self.now_ms())))
+    }
+
     /// Send every pad's waiting positions that are due, and say how long until the next are.
     pub fn flush_positions(&mut self) -> Option<Duration> {
         let now_ms = self.now_ms();

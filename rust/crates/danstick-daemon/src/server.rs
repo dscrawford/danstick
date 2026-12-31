@@ -180,7 +180,8 @@ pub struct Server {
     client_buffer: Vec<u8>,
     last_attach_scan: f64,
     last_triton_scan: f64,
-    triton_live: BTreeSet<String>,
+    /// Asks each Triton slot whether it is live, off this thread.
+    triton_probe: Option<crate::probe::Probe>,
     triton_present: bool,
     triton_checked_for: Option<Arc<BTreeSet<String>>>,
     last_stale_check: f64,
@@ -460,7 +461,7 @@ impl Server {
             client_buffer: Vec::new(),
             last_attach_scan: 0.0,
             last_triton_scan: 0.0,
-            triton_live: BTreeSet::new(),
+            triton_probe: None,
             triton_present: false,
             triton_checked_for: None,
             last_stale_check: 0.0,
@@ -2693,7 +2694,7 @@ impl Server {
         // Before the write, so Steam's repeat of the clone never looks earlier than it.
         let clock = now();
         let pumped = republisher.forward(index);
-        self.reactor.arm_flush(republisher.flush_positions());
+        self.reactor.arm_flush_by(republisher.position_wait(index));
         if self.native.is_some() {
             let tapped = republisher.take_tapped();
             let player = republisher.pads.get(index).map(|vpad| vpad.player);
@@ -2727,7 +2728,11 @@ impl Server {
             if let Some(vpad) = republisher.pads.get(index) {
                 let _ = self.reactor.unwatch(vpad.source.as_fd());
             }
-        } else {
+        } else if republisher
+            .pads
+            .get(index)
+            .is_some_and(crate::dsu::has_slot)
+        {
             self.publish_motion();
         }
     }
@@ -4294,22 +4299,29 @@ impl Server {
             self.triton_checked_for = Some(Arc::clone(event_nodes));
             self.triton_present = !triton::slots(false).is_empty();
             if !self.triton_present {
-                self.triton_live.clear();
+                if let Some(probe) = &self.triton_probe {
+                    probe.forget();
+                }
             }
         }
         if !self.triton_present {
             return BTreeSet::new();
         }
-        let clock = now();
-        if clock - self.last_triton_scan < TRITON_SCAN_SECONDS {
-            return self.triton_live.clone();
+        if self.triton_probe.is_none() {
+            match crate::probe::Probe::spawn(triton_live) {
+                Ok(probe) => self.triton_probe = Some(probe),
+                Err(error) => warn!("no thread for the Triton probe ({error}): asking here"),
+            }
         }
-        self.last_triton_scan = clock;
-        self.triton_live = triton::live_signature()
-            .into_iter()
-            .map(|path| path.display().to_string())
-            .collect();
-        self.triton_live.clone()
+        let Some(probe) = &self.triton_probe else {
+            return triton_live();
+        };
+        let clock = now();
+        if clock - self.last_triton_scan >= TRITON_SCAN_SECONDS {
+            self.last_triton_scan = clock;
+            probe.ask();
+        }
+        probe.live()
     }
 
     /// Holds the keyboard and mouse siblings of every pad that matters, recomputed only on change.
@@ -5033,4 +5045,12 @@ fn stamp_of(path: &Path) -> i128 {
 
 fn daemon_alive(path: &Path) -> bool {
     UnixStream::connect(path).is_ok()
+}
+
+/// Every Triton slot that answers. Slow: a USB control transfer a slot.
+fn triton_live() -> BTreeSet<String> {
+    triton::live_signature()
+        .into_iter()
+        .map(|path| path.display().to_string())
+        .collect()
 }
