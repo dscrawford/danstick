@@ -747,6 +747,41 @@ pub fn create_on_sink(
     source: Source,
     sink: Sink,
 ) -> VirtualPad {
+    seat_on(pad, player, mode, tuning, source, Output::Sink(sink))
+}
+
+/// A seat over a Puck or Deck `source` opened elsewhere (a test's pty), on a real uinput clone.
+pub fn create_on_uinput(
+    pad: &Pad,
+    player: u32,
+    tuning: Tuning,
+    source: Source,
+) -> std::io::Result<VirtualPad> {
+    let identity = Identity {
+        version: version_for(player),
+        ..Identity::DANSTICK
+    };
+    let (keys, axes) = source.hid_capabilities().unwrap_or_default();
+    let feedback = rumble::for_clone(source.feedback().as_ref(), false);
+    let clone = build_clone_from(&keys, &axes, player, identity, feedback.as_ref())?;
+    Ok(seat_on(
+        pad,
+        player,
+        IdentityMode::Danstick,
+        tuning,
+        source,
+        Output::Uinput(clone),
+    ))
+}
+
+fn seat_on(
+    pad: &Pad,
+    player: u32,
+    mode: IdentityMode,
+    tuning: Tuning,
+    source: Source,
+    clone: Output,
+) -> VirtualPad {
     let translator = mode.is_xbox_layout().then(|| {
         let (keys, _) = source.capabilities();
         xbox::Translator::new(
@@ -768,7 +803,7 @@ pub fn create_on_sink(
         pad: pad.clone(),
         identity,
         source,
-        clone: Output::Sink(sink),
+        clone,
         axes: BTreeMap::new(),
         debouncer: Debouncer::new(tuning.debounce_ms),
         tuning,
