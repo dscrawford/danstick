@@ -1,0 +1,23 @@
+[package]
+name = "danstick-bench"
+description = "A load generator and measuring harness for danstick's hot paths."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "danstick-bench"
+path = "src/main.rs"
+
+[dependencies]
+danstick-core = { path = "../danstick-core" }
+danstick-input = { path = "../danstick-input" }
+danstick-daemon = { path = "../danstick-daemon" }
+evdev = "0.13"
+rustix = { version = "1", features = ["event", "fs", "pipe", "pty", "termios", "time", "std"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
