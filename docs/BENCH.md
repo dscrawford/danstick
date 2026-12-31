@@ -122,3 +122,7 @@ built `--release` there, and `uinput.jsonl`, `uinput.md` (and `fake.*`) copied t
 skipped. `DANSTICK_REGISTRY` names the registry to push the image to when it is not already
 there; from a sandbox that is `docker-registry.kube-system.svc.cluster.local:5000`. The pods pull
 it as `localhost:30500` either way. Uinput mode times presses and sticks only.
+
+It needs `kubectl exec` with a stream, which a sandbox's proxy refuses, so from a sandbox it
+stops at copying the tree in. The numbers in #66 were taken there by hand: the tree mounted as a
+ConfigMap, commands run with the broker's exec, and the records written to the pod's log.
