@@ -1377,6 +1377,13 @@ impl VirtualPad {
         }
     }
 
+    pub fn flood_counters(&self) -> danstick_core::flood::Counters {
+        danstick_core::flood::Counters {
+            clone_dropped: self.dropped,
+            ..Default::default()
+        }
+    }
+
     /// How many effects the game holds on this clone, and how many are on the source.
     pub fn effect_counts(&self) -> (usize, usize) {
         let on_source = self

@@ -266,6 +266,11 @@ impl Republisher {
         out
     }
 
+    /// Nothing is held back yet, so nothing is ever due (danstick#64).
+    pub fn flush_positions(&mut self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// Service a motion sensor (separate descriptor emitting at its own rate).
     pub fn read_motion(&mut self, index: usize) -> Pumped {
         let mut out = Pumped::default();
