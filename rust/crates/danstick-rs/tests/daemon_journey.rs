@@ -304,6 +304,7 @@ fn signature(id: PadId) -> String {
 }
 
 /// Whether a journey can run; under DANSTICK_REQUIRE_UINPUT=1 (CI) a skip is a failure.
+/// A journey that can arms a 60 s watchdog.
 fn uinput_writable() -> bool {
     let writable = std::fs::OpenOptions::new()
         .write(true)
@@ -313,7 +314,34 @@ fn uinput_writable() -> bool {
         writable || std::env::var("DANSTICK_REQUIRE_UINPUT").as_deref() != Ok("1"),
         "/dev/uinput is not writable and DANSTICK_REQUIRE_UINPUT=1: the journeys would not run"
     );
+    if writable {
+        watchdog(Duration::from_secs(60));
+    }
     writable
+}
+
+/// Abort the run, naming the test (libtest's name for its thread), if it outlives `budget`.
+fn watchdog(budget: Duration) {
+    use std::io::Write;
+    use std::sync::mpsc;
+    thread_local!(static ARMED: std::cell::RefCell<Option<mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) });
+    let name = std::thread::current()
+        .name()
+        .unwrap_or("a journey")
+        .to_owned();
+    let (armed, disarmed) = mpsc::channel();
+    std::thread::spawn(move || {
+        if disarmed.recv_timeout(budget) == Err(mpsc::RecvTimeoutError::Timeout) {
+            // Not eprintln!: that is captured with the test, and lost with the abort.
+            let _ = writeln!(
+                std::io::stderr(),
+                "HUNG: {name} ran past {}s; aborting the run",
+                budget.as_secs()
+            );
+            std::process::abort();
+        }
+    });
+    ARMED.with(|slot| *slot.borrow_mut() = Some(armed));
 }
 
 struct LiveGuard {

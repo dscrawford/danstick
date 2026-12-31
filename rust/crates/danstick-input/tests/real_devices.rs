@@ -21,12 +21,41 @@ fn uinput_available() -> bool {
         .is_ok()
 }
 
+/// Abort the run, naming the test (libtest's name for its thread), if it outlives `budget`.
+fn watchdog(budget: Duration) {
+    use std::io::Write;
+    use std::sync::mpsc;
+    thread_local!(static ARMED: std::cell::RefCell<Option<mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) });
+    let name = std::thread::current()
+        .name()
+        .unwrap_or("a journey")
+        .to_owned();
+    let (armed, disarmed) = mpsc::channel();
+    std::thread::spawn(move || {
+        if disarmed.recv_timeout(budget) == Err(mpsc::RecvTimeoutError::Timeout) {
+            // Not eprintln!: that is captured with the test, and lost with the abort.
+            let _ = writeln!(
+                std::io::stderr(),
+                "HUNG: {name} ran past {}s; aborting the run",
+                budget.as_secs()
+            );
+            std::process::abort();
+        }
+    });
+    ARMED.with(|slot| *slot.borrow_mut() = Some(armed));
+}
+
+/// Skips the test without uinput; arms a watchdog of 60 s, or of `$budget` seconds.
 macro_rules! needs_uinput {
     () => {
+        needs_uinput!(60)
+    };
+    ($budget:expr) => {
         if !uinput_available() {
             eprintln!("skipping: /dev/uinput is not writable");
             return;
         }
+        watchdog(Duration::from_secs($budget));
     };
 }
 
@@ -1167,6 +1196,26 @@ fn spawn_rumbling_source(
 
 /// As [`spawn_rumbling_source`], with a driver that takes `slow` over every upload,
 /// and a second handle on the pad to press its buttons with.
+/// Presses on the pad's uinput side, as its driver makes them. On its evdev node they
+/// would wait on that node's lock, held by a slow upload: a stall no real pad sees.
+struct Presser(std::fs::File);
+
+impl Presser {
+    fn send_events(&mut self, events: &[InputEvent]) -> std::io::Result<()> {
+        use std::io::Write;
+        // A 64-bit input_event: a timeval uinput ignores, then type, code, value.
+        assert_eq!(std::mem::size_of::<InputEvent>(), 24);
+        let mut bytes = Vec::with_capacity(24 * events.len());
+        for event in events {
+            bytes.extend_from_slice(&[0; 16]);
+            bytes.extend_from_slice(&event.event_type().0.to_ne_bytes());
+            bytes.extend_from_slice(&event.code().to_ne_bytes());
+            bytes.extend_from_slice(&event.value().to_ne_bytes());
+        }
+        self.0.write_all(&bytes)
+    }
+}
+
 fn spawn_slow_rumbling_source(
     max_effects: u32,
     slow: Duration,
@@ -1174,7 +1223,7 @@ fn spawn_slow_rumbling_source(
     pad::Pad,
     std::sync::mpsc::Receiver<Asked>,
     std::sync::Arc<std::sync::atomic::AtomicBool>,
-    Device,
+    Presser,
 ) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let mut keys = AttributeSet::<KeyCode>::new();
@@ -1208,7 +1257,12 @@ fn spawn_slow_rumbling_source(
     std::thread::sleep(Duration::from_millis(500));
     let found = find(&mut device).expect("discover the rumbling pad");
     clone::nonblocking(&device).expect("non-blocking");
-    let presser = Device::open(&found.path).expect("a second handle on the source");
+    let presser = Presser(
+        std::os::fd::AsFd::as_fd(&device)
+            .try_clone_to_owned()
+            .expect("a second handle on the pad's uinput")
+            .into(),
+    );
     let (tell, asked) = std::sync::mpsc::channel();
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let stopping = stop.clone();
@@ -1535,7 +1589,7 @@ fn sit_down(found: &pad::Pad, seat: clone::Reserved) -> republish::Republisher {
 
 #[test]
 fn an_effect_given_to_an_empty_seat_plays_on_the_pad_that_takes_it() {
-    needs_uinput!();
+    needs_uinput!(300); // ~62 s on CI
     let mut seat = clone::reserve(1, clone::Identity::XBOX360).expect("a seat can be published");
     let (game, mut effects) = upload_to_an_empty_seat(&mut seat, vec![rumble(0xA000, 0x2000, 300)]);
     assert_eq!(seat.effect_count(), 1, "the seat let the effect go");
@@ -1577,8 +1631,8 @@ fn an_effect_given_to_an_empty_seat_plays_on_the_pad_that_takes_it() {
 
 #[test]
 fn a_pad_with_fewer_slots_than_its_seat_still_plays_each_effect() {
-    needs_uinput!();
-    // The seat advertises xpad's 16; this pad holds one.
+    needs_uinput!(300); // ~183 s on CI
+                        // The seat advertises xpad's 16; this pad holds one.
     let mut seat = clone::reserve(1, clone::Identity::XBOX360).expect("a seat can be published");
     let (game, effects) = upload_to_an_empty_seat(
         &mut seat,
@@ -1810,6 +1864,17 @@ fn flood_sticks(
     })
 }
 
+/// A clone whose game is read as a game reads it, with nothing on its uinput side to block `pump`.
+fn flooded_seat(found: &pad::Pad) -> (republish::Republisher, Device) {
+    let mut vpad = clone_of(found, 1);
+    clone::nonblocking(&vpad.clone).expect("non-blocking");
+    let reader = open_as_a_game(&vpad.node().expect("the clone's node"));
+    reader.set_nonblocking(true).expect("non-blocking");
+    let mut republisher = republish::Republisher::new(vec![vpad]);
+    let _ = republisher.forward(0);
+    (republisher, reader)
+}
+
 fn pump(republisher: &mut republish::Republisher) {
     let _ = republisher.forward(0);
     republisher.feedback(0);
@@ -1830,12 +1895,7 @@ fn a_stick_flood_loses_no_press_and_reaches_the_clone_capped_and_at_its_newest()
     needs_uinput!();
     let mut source = spawn_source();
     let found = find(&mut source).expect("discover");
-    let mut vpad = clone_of(&found, 1);
-    let node = vpad.node().expect("the clone's node");
-    let mut reader = open_as_a_game(&node);
-    reader.set_nonblocking(true).expect("non-blocking");
-    let mut republisher = republish::Republisher::new(vec![vpad]);
-    let _ = republisher.forward(0);
+    let (mut republisher, mut reader) = flooded_seat(&found);
 
     let started = std::time::Instant::now();
     let flooding = flood_sticks(source, &STICKS, 2000);
@@ -1874,12 +1934,7 @@ fn a_game_that_stalls_200ms_finds_every_press_and_the_newest_position_not_a_back
     needs_uinput!();
     let mut source = spawn_source();
     let found = find(&mut source).expect("discover");
-    let mut vpad = clone_of(&found, 1);
-    let node = vpad.node().expect("the clone's node");
-    let mut reader = open_as_a_game(&node);
-    reader.set_nonblocking(true).expect("non-blocking");
-    let mut republisher = republish::Republisher::new(vec![vpad]);
-    let _ = republisher.forward(0);
+    let (mut republisher, mut reader) = flooded_seat(&found);
 
     let flooding = flood_sticks(source, &STICKS[..2], 200);
     while !flooding.is_finished() {
@@ -1919,7 +1974,7 @@ fn a_game_that_stalls_200ms_finds_every_press_and_the_newest_position_not_a_back
 /// A's edges timed from the write on the source to the read on the clone, in ms; a lost one panics.
 fn press_latencies(
     republisher: &mut republish::Republisher,
-    presser: &mut Device,
+    presser: &mut Presser,
     reader: &mut Device,
     presses: usize,
     mut between: impl FnMut(&mut republish::Republisher),
@@ -2036,6 +2091,7 @@ fn a_rumble_storm_on_an_evdev_pad_neither_delays_a_press_nor_floods_the_pad() {
         "the newest level reached the pad"
     );
     assert!(counters.output_replaced > 0, "{counters:?}");
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Closed while the driver still answers: the writer's last word is an upload.
     republisher.close();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
 }

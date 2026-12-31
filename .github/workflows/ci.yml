@@ -17,6 +17,8 @@ jobs:
   journeys:
     name: journeys on /dev/uinput (a skip fails)
     runs-on: ubuntu-latest
+    # About 8 minutes when well; each journey's own watchdog names a hang well before this.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
