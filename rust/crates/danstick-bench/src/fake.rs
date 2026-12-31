@@ -334,7 +334,7 @@ fn generate(
             }
             if point.streams.gyro() && tick.is_multiple_of(gyro_every) {
                 hand.imu_tick = hand.imu_tick.wrapping_add(gyro_step_us);
-                hand.gyro = (hand.rng.next() % 2001) as i16;
+                hand.gyro = (hand.rng.draw() % 2001) as i16;
                 if let Some(motion) = hand.run.motion.as_mut() {
                     motion.source_samples += 1;
                     motion.source_degrees +=

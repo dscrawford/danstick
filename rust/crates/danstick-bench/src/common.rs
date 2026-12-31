@@ -247,7 +247,7 @@ pub fn process_cpu_ns() -> u64 {
 pub struct Rng(pub u64);
 
 impl Rng {
-    pub fn next(&mut self) -> u64 {
+    pub fn draw(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -256,7 +256,7 @@ impl Rng {
 
     /// A value in `-span..=span`.
     pub fn around(&mut self, span: i32) -> i32 {
-        (self.next() % (2 * span as u64 + 1)) as i32 - span
+        (self.draw() % (2 * span as u64 + 1)) as i32 - span
     }
 }
 

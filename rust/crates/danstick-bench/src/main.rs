@@ -1,15 +1,10 @@
 //! danstick-bench: load danstick's hot paths and write down what it cost.
 
-mod alloc;
-mod common;
-mod fake;
-mod stats;
-mod uinput;
-
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use common::{Config, Consumer, Mode, Point, Streams};
+use danstick_bench::common::{Config, Consumer, Mode, Point, Streams};
+use danstick_bench::{alloc, check, fake, stats, uinput};
 
 #[global_allocator]
 static GLOBAL: alloc::Counting = alloc::Counting;
@@ -36,6 +31,7 @@ danstick-bench [--tier fast|full] [--mode fake|uinput] [options]
   --jsonl PATH            append one JSON line a point (default stdout)
   --md PATH               write the table there when the sweep ends
   --table PATH            only turn an existing JSONL file into the table
+  --check PATH            sweep the points budgeted in that file and fail on any outside it
 
 Every option is also read from DANSTICK_BENCH_<NAME>, e.g. DANSTICK_BENCH_PADS=1,4.
 
@@ -91,12 +87,24 @@ fn write_table(jsonl: &str, to: &str) -> Result<(), String> {
     std::fs::write(to, stats::table(&records)).map_err(|error| format!("{to}: {error}"))
 }
 
-fn sweep(args: &[String]) -> Result<(), String> {
+/// A budget file, and the sweep it covers.
+fn budgeted(path: &str) -> Result<(serde_json::Value, check::Axes), String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+    let budgets = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
+    let axes = check::axes(&budgets).map_err(|error| format!("{path}: {error}"))?;
+    Ok((budgets, axes))
+}
+
+/// Run the sweep the arguments ask for; false when it was checked and is outside its budgets.
+fn sweep(args: &[String]) -> Result<bool, String> {
     let md = option(args, "md");
     if let Some(existing) = option(args, "table") {
         let to = md.ok_or("--table needs --md PATH to write to")?;
-        return write_table(&existing, &to);
+        return write_table(&existing, &to).map(|()| true);
     }
+    let budgets = option(args, "check")
+        .map(|path| budgeted(&path))
+        .transpose()?;
     let full = match option(args, "tier").as_deref() {
         None | Some("fast") => false,
         Some("full") => true,
@@ -114,22 +122,42 @@ fn sweep(args: &[String]) -> Result<(), String> {
     };
     let count = |text: &str| text.parse::<usize>().ok().filter(|count| *count > 0);
     let rate = |text: &str| text.parse::<u32>().ok().filter(|rate| *rate > 0);
-    let (pads, rates, consumers) = if full {
+    let named = |names: &[String], what: &str| format!("--check: {names:?} is not all {what}");
+    let (pads, rates, every_stream, consumers) = if let Some((_, axes)) = budgets.as_ref() {
+        let streams: Option<Vec<Streams>> = axes
+            .streams
+            .iter()
+            .map(|name| Streams::parse(name))
+            .collect();
+        let consumers: Option<Vec<Consumer>> = axes
+            .consumers
+            .iter()
+            .map(|name| Consumer::parse(name))
+            .collect();
+        (
+            axes.pads.clone(),
+            axes.rates.clone(),
+            streams.ok_or_else(|| named(&axes.streams, "streams"))?,
+            consumers.ok_or_else(|| named(&axes.consumers, "consumers"))?,
+        )
+    } else if full {
         (
             vec![1, 4, 8, 16, 32],
             vec![125, 1000, 8000],
+            Streams::EVERY.to_vec(),
             Consumer::EVERY.to_vec(),
         )
     } else {
         (
             vec![1, 4],
             vec![1000],
+            Streams::EVERY.to_vec(),
             vec![Consumer::Fast, Consumer::Stalled],
         )
     };
     let pads = list(args, "pads", count, pads)?;
     let rates = list(args, "rates", rate, rates)?;
-    let streams = list(args, "streams", Streams::parse, Streams::EVERY.to_vec())?;
+    let streams = list(args, "streams", Streams::parse, every_stream)?;
     let consumers = list(args, "consumers", Consumer::parse, consumers)?;
     let config = Config {
         mode,
@@ -223,7 +251,24 @@ fn sweep(args: &[String]) -> Result<(), String> {
     if let Some(to) = md {
         std::fs::write(&to, stats::table(&records)).map_err(|error| format!("{to}: {error}"))?;
     }
-    Ok(())
+    let Some((budgets, _)) = budgets else {
+        return Ok(true);
+    };
+    // An unoptimized loop falls behind 16 pads at 1 kHz, so only its counts are judged.
+    let timed = !cfg!(debug_assertions);
+    if !timed {
+        eprintln!("check: an unoptimized build, so latency is not judged; counts and losses are");
+    }
+    let failures = check::failures(&budgets, &records, timed);
+    for failure in &failures {
+        eprintln!("check: FAILED {failure}");
+    }
+    eprintln!(
+        "check: {} points, {} outside the budgets",
+        records.len(),
+        failures.len()
+    );
+    Ok(failures.is_empty())
 }
 
 fn main() -> std::process::ExitCode {
@@ -234,7 +279,8 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     match sweep(&args) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::FAILURE,
         Err(error) => {
             eprintln!("danstick-bench: {error}\n\n{USAGE}");
             std::process::ExitCode::FAILURE
