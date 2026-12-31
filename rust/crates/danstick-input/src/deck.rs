@@ -80,6 +80,60 @@ const TOUCH_BYTE: usize = 10;
 
 const AXIS_MAX: i32 = 32767;
 
+/// `BUTTONS` lowest code first, the order the node's events for one report come out in.
+const BUTTONS_BY_CODE: [(usize, u8, u16); BUTTONS.len()] = {
+    let mut sorted = BUTTONS;
+    let mut end = 1;
+    while end < sorted.len() {
+        let mut at = end;
+        while at > 0 && sorted[at - 1].2 > sorted[at].2 {
+            sorted.swap(at, at - 1);
+            at -= 1;
+        }
+        end += 1;
+    }
+    sorted
+};
+
+/// Every axis lowest code first: the sticks, the two trackpads, the triggers.
+const AXIS_CODES: [u16; 10] = [
+    ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_HAT0X, ABS_HAT0Y, ABS_HAT1X, ABS_HAT1Y, ABS_HAT2X, ABS_HAT2Y,
+];
+/// An axis no report has given a value yet: outside what a reading clamps to.
+const NOT_REPORTED: i32 = i32::MIN;
+
+/// Whether these bytes are a state report.
+fn is_state(report: &[u8]) -> bool {
+    report.len() == REPORT_BYTES
+        && report[0] == 1
+        && report[1] == 0
+        && report[2] == ID_CONTROLLER_DECK_STATE
+}
+
+/// A state report's axes in `AXIS_CODES`' order.
+fn axes_of(report: &[u8]) -> [i32; AXIS_CODES.len()] {
+    let at = |sign: i32, offset: usize| (sign * le16(report, offset)).clamp(-AXIS_MAX, AXIS_MAX);
+    let pad = |offset: usize, bit: u8| {
+        if report[TOUCH_BYTE] & (1 << bit) != 0 {
+            le16(report, offset).clamp(-AXIS_MAX, AXIS_MAX)
+        } else {
+            0
+        }
+    };
+    [
+        at(1, 48),
+        at(-1, 50),
+        at(1, 52),
+        at(-1, 54),
+        pad(16, 3),
+        pad(18, 3),
+        pad(20, 4),
+        pad(22, 4),
+        at(1, 46),
+        at(1, 44),
+    ]
+}
+
 const FEATURE_REPORT_BYTES: usize = 64;
 const ID_TRIGGER_RUMBLE_CMD: u8 = 0xEB;
 /// A feature report with its report number, 0, in front.
@@ -246,8 +300,10 @@ fn first_hidraw(dir: &Path) -> Option<PathBuf> {
 pub struct Source {
     fd: OwnedFd,
     path: PathBuf,
-    keys: BTreeMap<u16, i32>,
-    axes: BTreeMap<u16, i32>,
+    /// What is down, a bit for each of `BUTTONS_BY_CODE`.
+    keys: u32,
+    /// Each of `AXIS_CODES` as last reported; `NOT_REPORTED` until the first report.
+    axes: [i32; AXIS_CODES.len()],
     /// Opened at the first rumble: a game that never rumbles writes Steam's device nothing.
     writer: Option<crate::rumble_out::Writer>,
     pub rumble: rumble::Player,
@@ -278,8 +334,8 @@ impl Source {
         Ok(Self {
             fd,
             path: path.to_path_buf(),
-            keys: BTreeMap::new(),
-            axes: BTreeMap::new(),
+            keys: 0,
+            axes: [NOT_REPORTED; AXIS_CODES.len()],
             writer: None,
             rumble: rumble::Player::new(RUMBLE_RESEND_MS),
         })
@@ -349,16 +405,27 @@ impl Source {
 
     /// The node's events for one report: only what changed.
     pub fn consume(&mut self, report: &[u8], out: &mut Vec<InputEvent>) {
-        let Some((keys, axes)) = decode(report) else {
+        if !is_state(report) {
             return;
-        };
-        for (code, value) in keys {
-            if self.keys.insert(code, value).unwrap_or(0) != value {
-                out.push(InputEvent::new_now(EventType::KEY.0, code, value));
-            }
         }
-        for (code, value) in axes {
-            if self.axes.insert(code, value) != Some(value) {
+        let mut keys = 0u32;
+        for (index, &(byte, bit, _)) in BUTTONS_BY_CODE.iter().enumerate() {
+            keys |= u32::from(report[byte] >> bit & 1) << index;
+        }
+        let changed = keys ^ self.keys;
+        if changed != 0 {
+            for (index, &(_, _, code)) in BUTTONS_BY_CODE.iter().enumerate() {
+                if changed >> index & 1 != 0 {
+                    let value = (keys >> index & 1) as i32;
+                    out.push(InputEvent::new_now(EventType::KEY.0, code, value));
+                }
+            }
+            self.keys = keys;
+        }
+        let axes = axes_of(report);
+        for ((code, value), last) in AXIS_CODES.into_iter().zip(axes).zip(self.axes.iter_mut()) {
+            if *last != value {
+                *last = value;
                 out.push(InputEvent::new_now(EventType::ABSOLUTE.0, code, value));
             }
         }
@@ -370,10 +437,11 @@ impl Source {
     }
 
     pub fn held_keys(&self) -> Vec<u16> {
-        self.keys
+        BUTTONS_BY_CODE
             .iter()
-            .filter(|(_, &value)| value != 0)
-            .map(|(&code, _)| code)
+            .enumerate()
+            .filter(|(index, _)| self.keys >> index & 1 != 0)
+            .map(|(_, &(_, _, code))| code)
             .collect()
     }
 }
@@ -439,8 +507,8 @@ mod tests {
         Source {
             fd: devnull,
             path: PathBuf::from("/dev/hidraw-test"),
-            keys: BTreeMap::new(),
-            axes: BTreeMap::new(),
+            keys: 0,
+            axes: [NOT_REPORTED; AXIS_CODES.len()],
             writer: None,
             rumble: rumble::Player::new(RUMBLE_RESEND_MS),
         }
@@ -581,5 +649,104 @@ mod tests {
         assert!(enabled_by(Some("1")));
         // Off, discovery adds no Deck whatever the machine has.
         assert!(slots_if(false, &[]).is_empty());
+    }
+
+    /// `consume` as it was before: two maps built for every report, and a map insert a control.
+    #[derive(Default)]
+    struct OldConsume {
+        keys: BTreeMap<u16, i32>,
+        axes: BTreeMap<u16, i32>,
+    }
+
+    impl OldConsume {
+        fn consume(&mut self, report: &[u8], out: &mut Vec<(u16, u16, i32)>) {
+            let Some((keys, axes)) = decode(report) else {
+                return;
+            };
+            for (code, value) in keys {
+                if self.keys.insert(code, value).unwrap_or(0) != value {
+                    out.push((EventType::KEY.0, code, value));
+                }
+            }
+            for (code, value) in axes {
+                if self.axes.insert(code, value) != Some(value) {
+                    out.push((EventType::ABSOLUTE.0, code, value));
+                }
+            }
+        }
+
+        fn held_keys(&self) -> Vec<u16> {
+            self.keys
+                .iter()
+                .filter(|(_, &value)| value != 0)
+                .map(|(&code, _)| code)
+                .collect()
+        }
+    }
+
+    /// The next report of a random stream: mostly a state report a little off the last one.
+    fn random_report(seed: &mut u64, raw: &mut [u8; REPORT_BYTES]) -> Vec<u8> {
+        let mut draw = || {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            *seed
+        };
+        match draw() % 12 {
+            0 => {
+                for byte in raw[8..15].iter_mut() {
+                    *byte = draw() as u8;
+                }
+            }
+            1 => raw[8..15].fill(0),
+            2..=6 => raw[8 + (draw() % 7) as usize] ^= 1 << (draw() % 8),
+            _ => {}
+        }
+        for at in [16, 18, 20, 22, 44, 46, 48, 50, 52, 54] {
+            let value: i16 = match draw() % 10 {
+                0 => i16::MIN,
+                1 => i16::MAX,
+                2 => 0,
+                3..=5 => draw() as i16,
+                _ => continue,
+            };
+            raw[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut report = raw.to_vec();
+        match draw() % 30 {
+            0 => report[2] = 4,
+            1 => report[0] = 2,
+            2 => report[1] = 1,
+            3 => report.truncate((draw() % 64) as usize),
+            _ => {}
+        }
+        report
+    }
+
+    #[test]
+    fn random_report_streams_give_the_events_the_map_decode_gave() {
+        for start in 1..=8u64 {
+            let mut seed = 0x9E37_79B9_7F4A_7C15 ^ start;
+            let mut raw = report(&[]);
+            let mut source = opened();
+            let mut old = OldConsume::default();
+            for step in 0..3000 {
+                let report = random_report(&mut seed, &mut raw);
+                let mut expected = Vec::new();
+                old.consume(&report, &mut expected);
+                let mut events = Vec::new();
+                source.consume(&report, &mut events);
+                let got: Vec<(u16, u16, i32)> = events
+                    .iter()
+                    .map(|event| (event.event_type().0, event.code(), event.value()))
+                    .collect();
+                assert_eq!(got, expected, "seed {start}, report {step}: {report:02x?}");
+                assert_eq!(
+                    source.held_keys(),
+                    old.held_keys(),
+                    "seed {start}, report {step}"
+                );
+            }
+        }
     }
 }
