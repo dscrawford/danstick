@@ -623,6 +623,16 @@ stray jump. Only `KEY_SPACE` is looked at, so typing cannot take a seat.
 A pad's own keyboards -- a Steam Controller in lizard mode publishes four --
 are left out of this: danstick already grabs those beside the pad, and reading
 them here would let a trackpad click bound to space seat "the keyboard".
+A press already down on one when its pad turns up is forgotten with it: the
+key-up will never be read, and a Puck join once seated its own lizard keyboard
+as the next player that way (danstick#60). A pad's own nodes are those on its
+`uniq`, Valve's beside a Valve pad, and, for a hidraw pad, those on its USB
+device.
+
+**The seat names what took it.** A hold's `claim` and the seat's `state`
+entry carry `keyboards`, the `eventN` node(s) whose space bar ran the hold
+(`"keyboards": ["event5"]`); a seat taken by `seat_keyboard` has none and
+leaves the field out of `state`.
 
 **`DANSTICK_NO_KEYBOARD_HOLD=1` turns it off**, and `seat_keyboard` still
 works over the socket. Worth knowing before you decide:

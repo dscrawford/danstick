@@ -185,6 +185,8 @@ pub struct Server {
     tick_laps: Laps,
     /// The keyboard's seat: no device, no clone, bound in every emulator by name.
     keyboard_seat: Option<u32>,
+    /// The `eventN` nodes whose held space bar took the keyboard's seat.
+    keyboard_nodes: Vec<String>,
     /// The pid this daemon ends with; None outlives everything, as before.
     follow: Option<u32>,
     last_follow_check: f64,
@@ -459,6 +461,7 @@ impl Server {
             tick_failures: 0,
             tick_laps: Laps::default(),
             keyboard_seat: None,
+            keyboard_nodes: Vec::new(),
             follow: None,
             last_follow_check: 0.0,
         })
@@ -979,7 +982,7 @@ impl Server {
                     self.broadcast(&events::error(format!("no unseated pad at {node} to seat")));
                 }
             }
-            Command::SeatKeyboard => self.seat_keyboard(),
+            Command::SeatKeyboard => self.seat_keyboard(Vec::new()),
             Command::Reserve { players } => self.reserve_seats(players),
             Command::Identity { mode } => self.set_identity(&mode),
             Command::Slots(change) => self.set_slots(&change),
@@ -1185,6 +1188,7 @@ impl Server {
                 self.keyboard_seat.unwrap_or_default()
             );
             self.keyboard_seat = None;
+            self.keyboard_nodes.clear();
         }
         for slot in &removed {
             self.seating.turn_away(&slot.pad);
@@ -4372,6 +4376,8 @@ impl Server {
         self.deskkeys.drain(|device, kind, code, value, age| {
             hold.feed(device, kind, code, value, now() - age)
         });
+        // A keyboard dropped mid-hold (a pad's own, once the pad is known) never sends its release.
+        hold.retain(|device| self.deskkeys.reads(device));
         let tick = hold.tick(now(), self.seating.hold_seconds());
         self.keyboard_hold = hold;
 
@@ -4393,11 +4399,21 @@ impl Server {
             ));
         }
         if tick.claimed {
-            info!("seating: a held space bar <- the keyboard");
+            let nodes: Vec<String> = tick
+                .by
+                .and_then(|device| self.deskkeys.path_of(device))
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .into_iter()
+                .collect();
+            info!(
+                "seating: a held space bar on {} <- the keyboard",
+                nodes.join(",")
+            );
             // Before `seat_keyboard`, whose own work can outlast a tick.
             self.deskkeys.close_all();
             self.held_for = None;
-            self.seat_keyboard();
+            self.seat_keyboard(nodes);
         }
     }
 
@@ -4792,17 +4808,20 @@ impl Server {
                 published: live.contains(&player),
                 keyboard: false,
                 mouse: false,
+                keyboards: Vec::new(),
             })
             .collect();
         if let Some(seat) = self.keyboard_seat.filter(|_| self.session.is_none()) {
-            players.push(danstick_core::keyboard::seat_state(seat));
+            let mut state = danstick_core::keyboard::seat_state(seat);
+            state.keyboards = self.keyboard_nodes.clone();
+            players.push(state);
         }
         players.sort_by_key(|state| state.player);
         players
     }
 
-    /// Seats the keyboard as the next player; no device is read or grabbed.
-    fn seat_keyboard(&mut self) {
+    /// Seats the keyboard as the next player, naming the `nodes` that asked; none is grabbed.
+    fn seat_keyboard(&mut self, nodes: Vec<String>) {
         if self.session.is_some() {
             self.broadcast(&events::error("a session is open; cancel it first"));
             return;
@@ -4820,9 +4839,12 @@ impl Server {
             return;
         }
         self.keyboard_seat = Some(player);
+        self.keyboard_nodes = nodes;
         info!("seating: player {player} <- the keyboard");
         let state = danstick_core::keyboard::seat_state(player);
-        self.broadcast(&events::claim(player, &state.name, "", &state.icon, true));
+        let mut claim = events::claim(player, &state.name, "", &state.icon, true);
+        claim["keyboards"] = serde_json::json!(self.keyboard_nodes);
+        self.broadcast(&claim);
         // Consumers are rewritten for the seat change; the clones are untouched.
         self.rewrite_consumers();
         self.save_assignments();

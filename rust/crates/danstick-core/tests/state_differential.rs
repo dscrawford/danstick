@@ -84,6 +84,7 @@ fn a_player_with_no_mappings_says_so_rather_than_omitting_them() {
         published: true,
         keyboard: false,
         mouse: false,
+        keyboards: Vec::new(),
     };
     let value = serde_json::to_value(&player).expect("serialises");
     assert_eq!(value["mappings"], json!([]));

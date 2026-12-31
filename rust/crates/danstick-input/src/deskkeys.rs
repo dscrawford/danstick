@@ -77,6 +77,19 @@ impl Keyboards {
         self.open.is_empty()
     }
 
+    /// The node read under `id`, as `drain` names it.
+    pub fn path_of(&self, id: u64) -> Option<&Path> {
+        self.open
+            .keys()
+            .find(|path| device_id(path) == id)
+            .map(PathBuf::as_path)
+    }
+
+    /// Whether the keyboard `drain` names `id` is still read.
+    pub fn reads(&self, id: u64) -> bool {
+        self.path_of(id).is_some()
+    }
+
     /// Find every keyboard with a space bar and read all of them but the ones
     /// `excluded` already owns.
     pub fn refresh(&mut self, excluded: &BTreeSet<PathBuf>) {
