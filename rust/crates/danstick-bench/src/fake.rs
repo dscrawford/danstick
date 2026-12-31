@@ -24,7 +24,7 @@ use crate::common::{
     Rumbled, Run, Seen, Sent, Snapshot,
 };
 
-const REPORT_BYTES: usize = 64;
+pub const REPORT_BYTES: usize = 64;
 const REPORT_STATE: u8 = 0x42;
 const RUMBLE_REPORT_BYTES: usize = 10;
 const RUMBLE_REPORT: u8 = 0x80;
@@ -38,7 +38,7 @@ pub const LOOP_THREAD: &str = "bench loop";
 const OUTPUT_THREAD: &str = "pad out";
 
 /// The Puck's report bit and the key it decodes to, for the buttons this harness taps.
-const BUTTONS: [(u32, u16); 8] = [
+pub const BUTTONS: [(u32, u16); 8] = [
     (0x0000_0001, 0x130),
     (0x0000_0002, 0x131),
     (0x0000_0004, 0x134),
@@ -50,6 +50,7 @@ const BUTTONS: [(u32, u16); 8] = [
 ];
 
 /// The harness's end of one fake hidraw node.
+#[derive(Debug)]
 struct Puck {
     master: File,
     /// The slave again, to ask how much of what was written is still unread.
@@ -240,21 +241,32 @@ struct Hand {
     run: PadRun,
 }
 
-fn report(hand: &Hand, sticks: [i16; 4]) -> [u8; REPORT_BYTES] {
+/// A Puck state report: its buttons, its four stick axes and one gyro sample.
+pub fn state_report(
+    sequence: u8,
+    buttons: u32,
+    sticks: [i16; 4],
+    imu_tick: u32,
+    gyro: i16,
+) -> [u8; REPORT_BYTES] {
     let mut report = [0u8; REPORT_BYTES];
     report[0] = REPORT_STATE;
     let payload = &mut report[1..];
-    payload[0] = hand.sequence;
-    payload[1..5].copy_from_slice(&hand.mask.to_le_bytes());
+    payload[0] = sequence;
+    payload[1..5].copy_from_slice(&buttons.to_le_bytes());
     for (index, value) in sticks.iter().enumerate() {
         let at = 9 + index * 2;
         payload[at..at + 2].copy_from_slice(&value.to_le_bytes());
     }
-    payload[29..33].copy_from_slice(&hand.imu_tick.to_le_bytes());
+    payload[29..33].copy_from_slice(&imu_tick.to_le_bytes());
     // Gravity, so the sample is never the all-zero one that means "not read yet".
     payload[37..39].copy_from_slice(&16384i16.to_le_bytes());
-    payload[39..41].copy_from_slice(&hand.gyro.to_le_bytes());
+    payload[39..41].copy_from_slice(&gyro.to_le_bytes());
     report
+}
+
+fn report(hand: &Hand, sticks: [i16; 4]) -> [u8; REPORT_BYTES] {
+    state_report(hand.sequence, hand.mask, sticks, hand.imu_tick, hand.gyro)
 }
 
 fn write_report(puck: &Puck, bytes: &[u8; REPORT_BYTES], ring: usize) -> bool {
@@ -486,7 +498,8 @@ struct Heard {
     motion: [Motion; dsu::MAX_SLOTS],
 }
 
-fn subscribe(client: &UdpSocket, to: SocketAddr) {
+/// Ask a DSU server for every slot's pad data, as a game does once a second.
+pub fn subscribe(client: &UdpSocket, to: SocketAddr) {
     let mut out = Vec::new();
     out.extend_from_slice(&dsu::CLIENT_MAGIC);
     out.extend_from_slice(&dsu::PROTOCOL_VERSION.to_le_bytes());
@@ -788,4 +801,68 @@ pub fn run(point: Point, config: &Config) -> std::io::Result<Run> {
         after,
         notes: Vec::new(),
     })
+}
+
+/// Seated pads with no loop running: a bench hands a pad its reports and makes the wake itself.
+#[derive(Debug)]
+pub struct Rig {
+    pucks: Vec<Puck>,
+    clones: Vec<File>,
+    /// Held open: a clone whose game has gone reads as closed.
+    _games: Vec<File>,
+    pub republisher: Republisher,
+}
+
+impl Rig {
+    pub fn new(pads: usize, xbox_layout: bool) -> std::io::Result<Rig> {
+        let mut rig = Rig {
+            pucks: Vec::new(),
+            clones: Vec::new(),
+            _games: Vec::new(),
+            republisher: Republisher::new(Vec::new()),
+        };
+        let mut seats = Vec::new();
+        for index in 0..pads {
+            let puck = Puck::open()?;
+            let (vpad, clone, game) = seat(index as u32 + 1, &puck, xbox_layout)?;
+            rig.pucks.push(puck);
+            rig.clones.push(clone);
+            rig._games.push(game);
+            seats.push(vpad);
+        }
+        rig.republisher = Republisher::new(seats);
+        Ok(rig)
+    }
+
+    /// Write a pad's node these reports and wait until its source can read every one.
+    pub fn feed(&self, pad: usize, reports: &[[u8; REPORT_BYTES]]) -> std::io::Result<()> {
+        let puck = &self.pucks[pad];
+        for report in reports {
+            rustix::io::write(&puck.master, report)?;
+        }
+        // A pty hands what was written to its other end from a kernel worker, a moment later.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while rustix::io::ioctl_fionread(&puck.tail)? < (reports.len() * REPORT_BYTES) as u64 {
+            if Instant::now() > deadline {
+                return Err(std::io::Error::other("the pty never delivered the reports"));
+            }
+            std::hint::spin_loop();
+        }
+        Ok(())
+    }
+
+    /// Read every clone empty, as a game would, and say how many bytes they held.
+    pub fn drain(&self) -> usize {
+        let mut buffer = [0u8; RECORD_BYTES * 170];
+        let mut total = 0;
+        for clone in &self.clones {
+            while let Ok(size) = rustix::io::read(clone, &mut buffer) {
+                if size == 0 {
+                    break;
+                }
+                total += size;
+            }
+        }
+        total
+    }
 }

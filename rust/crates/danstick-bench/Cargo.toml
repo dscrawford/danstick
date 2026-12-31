@@ -23,5 +23,17 @@ evdev = "0.13"
 rustix = { version = "1", features = ["event", "fs", "pipe", "pty", "termios", "time", "std"] }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+# Without rayon and plotters: half the crates, and nothing here draws a chart.
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "wake"
+harness = false
+
+[[bench]]
+name = "pure"
+harness = false
+
 [lints]
 workspace = true
