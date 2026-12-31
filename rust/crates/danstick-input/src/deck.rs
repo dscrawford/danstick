@@ -87,7 +87,7 @@ const HIDIOCSFEATURE_65: rustix::ioctl::Opcode =
     crate::triton::hidiocsfeature(FEATURE_REPORT_BYTES as u32 + 1);
 /// SDL's `SDL_RUMBLE_RESEND_MS`, for every pad whose driver does not say otherwise.
 pub const RUMBLE_RESEND_MS: u64 = 2000;
-/// The most often a level is written: a feature report holds the read loop up no more (danstick#62).
+/// The least time between two rumble writes (danstick#62).
 pub const RUMBLE_GAP: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// SDL3 `SDL_hidapi_steamdeck.c` `HIDAPI_DriverSteamDeck_RumbleJoystick`'s feature report.

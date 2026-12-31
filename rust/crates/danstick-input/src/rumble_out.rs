@@ -1,13 +1,8 @@
-//! Output to a pad danstick drives itself, on its own thread: input and output are separate streams.
+//! A pad's output on its own thread, apart from its input (danstick#62).
 //!
-//! A hidraw write or feature report waits for the device whatever the file's
-//! O_NONBLOCK says, and a wireless Steam Controller carries its input and its
-//! haptics over one link. A game's engine rumble, written at the game's rate
-//! from the loop that reads the pad, lagged the pad's input (danstick#62). So
-//! the read loop only posts: one slot holds the newest motor levels (a new one
-//! replaces it, nothing queues), the device gets at most one rumble write per
-//! `gap`, and a periodic chore (the Steam Controller's lizard-mode refusal)
-//! runs here too.
+//! A hidraw write waits for the device whatever O_NONBLOCK says, so the read
+//! loop only posts: one slot holds the newest motor levels, written at most
+//! once per `gap`, beside a periodic chore (lizard mode refused).
 
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};

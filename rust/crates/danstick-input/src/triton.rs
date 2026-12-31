@@ -53,7 +53,7 @@ const ID_OUT_REPORT_HAPTIC_RUMBLE: u8 = 0x80;
 const HID_RUMBLE_OUTPUT_REPORT_BYTES: usize = 10;
 /// SDL's `TRITON_RUMBLE_RESEND_INTERVAL_MS`: the controller stops its motors after about 50 ms.
 pub const RUMBLE_RESEND_MS: u64 = 40;
-/// The most often a level is written: under the resend, so a running motor never stops (danstick#62).
+/// The least time between two rumble writes; under the resend (danstick#62).
 pub const RUMBLE_GAP: Duration = Duration::from_millis(20);
 
 /// SDL3 `SDL_hidapi_steam_triton.c` `HIDAPI_DriverSteamTriton_RumbleJoystick`'s output report.
