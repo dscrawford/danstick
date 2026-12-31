@@ -178,30 +178,35 @@ fn steam_driven_unreadable(pads: &[Pad]) -> usize {
     if pads.iter().any(|pad| (pad.vid, pad.pid) == STEAM_DECK_ID) {
         return 0;
     }
-    let Ok(mut enumerator) = udev::Enumerator::new() else {
-        return 0;
+    usize::from(deck_among(Path::new("/sys/class/hidraw")))
+}
+
+/// Whether any hidraw node in `class` belongs to a Deck's controls.
+fn deck_among(class: &Path) -> bool {
+    let Ok(nodes) = std::fs::read_dir(class) else {
+        return false;
     };
-    if enumerator.match_subsystem("hidraw").is_err() {
-        return 0;
-    }
-    let Ok(devices) = enumerator.scan_devices() else {
-        return 0;
-    };
-    let decks = devices
-        .filter(|device| {
-            device
-                .parent_with_subsystem("hid")
-                .ok()
-                .flatten()
-                .and_then(|hid| {
-                    hid.property_value("HID_ID")
-                        .and_then(|id| hid_id(&id.to_string_lossy()))
-                })
-                == Some(STEAM_DECK_ID)
-        })
-        .count();
     // The Deck's controls publish more than one HID interface; it is one Deck.
-    decks.min(1)
+    nodes
+        .flatten()
+        .any(|node| hid_parent_id(&node.path()) == Some(STEAM_DECK_ID))
+}
+
+/// The ids of the HID device a hidraw node sits on, from the kernel's own `uevent`.
+fn hid_parent_id(hidraw: &Path) -> Option<(u16, u16)> {
+    let device = hidraw.join("device");
+    if std::fs::read_link(device.join("subsystem"))
+        .ok()?
+        .file_name()?
+        != "hid"
+    {
+        return None;
+    }
+    let uevent = std::fs::read_to_string(device.join("uevent")).ok()?;
+    uevent
+        .lines()
+        .find_map(|line| line.strip_prefix("HID_ID="))
+        .and_then(hid_id)
 }
 
 /// Would `DANSTICK_ONLY_DEVICE` let a pad with this name through?
@@ -498,6 +503,35 @@ mod tests {
     }
 
     use super::*;
+
+    /// A hidraw class directory with one node on a device of `subsystem` saying `uevent`.
+    fn hidraw_class(tag: &str, subsystem: &str, uevent: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("danstick-hidraw-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let device = root.join("devices/0003:28DE:1205.0001");
+        let bus = root.join("bus").join(subsystem);
+        std::fs::create_dir_all(device.join("hidraw/hidraw0")).expect("the node");
+        std::fs::create_dir_all(&bus).expect("the bus");
+        std::fs::create_dir_all(root.join("class")).expect("the class");
+        std::fs::write(device.join("uevent"), uevent).expect("its uevent");
+        std::os::unix::fs::symlink(&bus, device.join("subsystem")).expect("its subsystem");
+        std::os::unix::fs::symlink(&device, device.join("hidraw/hidraw0/device")).expect("up");
+        std::os::unix::fs::symlink(device.join("hidraw/hidraw0"), root.join("class/hidraw0"))
+            .expect("the class link");
+        root.join("class")
+    }
+
+    #[test]
+    fn a_deck_is_found_by_the_hid_device_its_hidraw_node_sits_on() {
+        let deck = "DRIVER=hid-steam\nHID_ID=0003:000028DE:00001205\nHID_NAME=Valve\n";
+        assert!(deck_among(&hidraw_class("deck", "hid", deck)));
+        let other = "DRIVER=playstation\nHID_ID=0003:0000054C:00000CE6\n";
+        assert!(!deck_among(&hidraw_class("other", "hid", other)));
+        // Only a HID device's ids count, as only a `hid` parent's did.
+        assert!(!deck_among(&hidraw_class("usb", "usb", deck)));
+        assert!(!deck_among(Path::new("/nonexistent/class/hidraw")));
+    }
 
     fn pad(name: &str, phys: &str, uniq: &str, vid: u16, pid: u16, event: &str) -> Pad {
         Pad {
