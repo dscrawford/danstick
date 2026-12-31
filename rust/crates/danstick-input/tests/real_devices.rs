@@ -2046,15 +2046,19 @@ fn a_rumble_storm_on_an_evdev_pad_neither_delays_a_press_nor_floods_the_pad() {
             effect.update(rumble(level, level, 0)).expect("an update");
             std::thread::sleep(Duration::from_millis(1));
         }
-        (game, effect, level)
+        // Once the last level is on the pad, an erase would replace it in the writer's mailbox.
+        std::thread::sleep(Duration::from_millis(100));
+        // Let go while danstick still answers the clone: unanswered, each erase waits out uinput's 30 s.
+        drop(effect);
+        drop(game);
+        level
     });
     std::thread::sleep(Duration::from_millis(20));
     let started = std::time::Instant::now();
     let storm = press_latencies(&mut republisher, &mut presser, &mut reader, 100, |_| {});
     let elapsed = started.elapsed();
     storming.store(false, std::sync::atomic::Ordering::Relaxed);
-    let (_game, _effect, last) =
-        while_republishing(&mut republisher, move || game.join().expect("the game"));
+    let last = while_republishing(&mut republisher, move || game.join().expect("the game"));
     std::thread::sleep(Duration::from_millis(100));
 
     let uploads: Vec<u16> = asked
