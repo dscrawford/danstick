@@ -16,6 +16,7 @@ pub mod pad;
 pub mod profiles;
 pub mod reactor;
 pub mod republish;
+pub mod rumble_out;
 pub mod runtime;
 pub mod sdlprobe;
 pub mod siblings;

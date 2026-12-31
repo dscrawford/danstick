@@ -594,3 +594,73 @@ fn the_rumble_report_is_sdls_byte_for_byte() {
         "TRITON_RUMBLE_RESEND_INTERVAL_MS"
     );
 }
+
+/// danstick#62: GTA's engine rumble, a new level every millisecond, lagged the Puck's input.
+/// Rumble must cost the read loop nothing it can feel, and reach the pad coalesced.
+#[test]
+fn continuous_rumble_neither_delays_a_press_nor_floods_the_pad() {
+    use std::io::Read;
+    let mut fake = needs_pty!();
+    let mut source = triton::Source::open(fake.slave.as_path()).expect("open");
+    rustix::fs::fcntl_setfl(&fake.master, rustix::fs::OFlags::NONBLOCK).expect("nonblock");
+    let frame = Duration::from_millis(16);
+    let start = std::time::Instant::now();
+    let mut last = 0u16;
+    for tick in 1..=300u64 {
+        last = (tick as u16).wrapping_mul(211) | 1;
+        source.rumble.upload(1, rumble_at(last));
+        source.rumble.play(1, 1, tick);
+        let pressed = tick % 2 == 1;
+        let sent = std::time::Instant::now();
+        source.send_rumble(tick).expect("rumble");
+        fake.master
+            .write_all(&{
+                let mut report = vec![REPORT_STATE];
+                report.extend_from_slice(&state(if pressed { BIT_A } else { 0 }, 0, 0, 0, 0, 0, 0));
+                report
+            })
+            .expect("a press");
+        let seen = loop {
+            let events = fetch(&mut source).expect("fetch");
+            if keys(&events).iter().any(|&(code, value)| {
+                code == KeyCode::BTN_SOUTH.code() && value == i32::from(pressed)
+            }) {
+                break sent.elapsed();
+            }
+            assert!(
+                sent.elapsed() < Duration::from_secs(1),
+                "press {tick} never reached the clone"
+            );
+        };
+        assert!(
+            seen < frame,
+            "press {tick} took {seen:?} with rumble running"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let elapsed = start.elapsed();
+    drop(source);
+    let mut written = Vec::new();
+    let _ = fake.master.read_to_end(&mut written);
+    let reports: Vec<&[u8]> = written.chunks(10).filter(|r| r[0] == 0x80).collect();
+    let cap = (elapsed.as_millis() / triton::RUMBLE_GAP.as_millis()) as usize + 2;
+    assert!(
+        reports.len() <= cap,
+        "{} rumble writes in {elapsed:?}, cap {cap}",
+        reports.len()
+    );
+    assert_eq!(
+        reports.last().map(|r| r.to_vec()),
+        Some(triton::rumble_report(last, last).to_vec()),
+        "the newest level reached the pad"
+    );
+}
+
+fn rumble_at(level: u16) -> danstick_core::rumble::Rumble {
+    danstick_core::rumble::Rumble {
+        strong: level,
+        weak: level,
+        length_ms: 0,
+        ..Default::default()
+    }
+}
