@@ -174,6 +174,8 @@ pub struct Server {
 
     attached: Attached,
     last_attach_nodes: Option<BTreeSet<String>>,
+    /// What a client's bytes are read into, kept between reads.
+    client_buffer: Vec<u8>,
     last_attach_scan: f64,
     last_triton_scan: f64,
     triton_live: BTreeSet<String>,
@@ -452,6 +454,7 @@ impl Server {
             last_pad_scan: 0.0,
             attached: Attached::default(),
             last_attach_nodes: None,
+            client_buffer: Vec::new(),
             last_attach_scan: 0.0,
             last_triton_scan: 0.0,
             triton_live: BTreeSet::new(),
@@ -742,9 +745,16 @@ impl Server {
     }
 
     fn on_client_read(&mut self, fd: i32) {
-        let mut buffer = vec![0u8; 65536];
+        // Taken for the read and put back, so a command that reads again finds its own.
+        let mut buffer = std::mem::take(&mut self.client_buffer);
+        buffer.resize(65536, 0);
+        self.read_client(fd, &mut buffer);
+        self.client_buffer = buffer;
+    }
+
+    fn read_client(&mut self, fd: i32, buffer: &mut [u8]) {
         let read = match self.clients.get_mut(&fd) {
-            Some(client) => client.stream.read(&mut buffer),
+            Some(client) => client.stream.read(buffer),
             None => return,
         };
         let count = match read {
