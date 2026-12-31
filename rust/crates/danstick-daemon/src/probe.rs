@@ -1,4 +1,4 @@
-//! A question asked off the loop thread: the Triton liveness probe blocks for a USB transfer a slot.
+//! The Triton liveness probe, asked off the loop thread: it blocks.
 
 use std::collections::BTreeSet;
 use std::sync::mpsc::{sync_channel, SyncSender};
