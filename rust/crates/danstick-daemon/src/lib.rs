@@ -5,6 +5,7 @@ pub mod confirm;
 pub mod dsu;
 pub mod events;
 pub mod hotplug;
+pub mod probe;
 pub mod publish;
 pub mod seating;
 pub mod server;
