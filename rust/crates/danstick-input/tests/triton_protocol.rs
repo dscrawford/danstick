@@ -725,3 +725,242 @@ fn a_rumble_storm_costs_a_press_under_a_millisecond_and_every_level_replaced_is_
     assert!(at(&storm, 0.95) < at(&quiet, 0.95) + 1.0);
     assert!(replaced > 200, "{replaced} of 300 levels replaced");
 }
+
+// -- the Source against the decode it had before it was made cheap ----------
+
+/// The Source's decode as it was before: a map insert for every button and axis of a report.
+#[derive(Default)]
+struct OldDecode {
+    buttons: std::collections::BTreeMap<u16, i32>,
+    axes: std::collections::BTreeMap<u16, i32>,
+    hat: (i32, i32),
+    connected: bool,
+}
+
+/// The report's bit for each key, in the order the Source reports them.
+const OLD_BUTTONS: [(u32, KeyCode); 20] = [
+    (0x0000_0001, KeyCode::BTN_SOUTH),
+    (0x0000_0002, KeyCode::BTN_EAST),
+    (0x0000_0004, KeyCode::BTN_WEST),
+    (0x0000_0008, KeyCode::BTN_NORTH),
+    (0x0008_0000, KeyCode::BTN_TL),
+    (0x0000_0200, KeyCode::BTN_TR),
+    (0x0800_0000, KeyCode::BTN_TL2),
+    (0x0080_0000, KeyCode::BTN_TR2),
+    (0x0000_4000, KeyCode::BTN_SELECT),
+    (0x0000_0040, KeyCode::BTN_START),
+    (0x0001_0000, KeyCode::BTN_MODE),
+    (0x0000_8000, KeyCode::BTN_THUMBL),
+    (0x0000_0020, KeyCode::BTN_THUMBR),
+    (0x0002_0000, KeyCode::BTN_TRIGGER_HAPPY1),
+    (0x0000_0080, KeyCode::BTN_TRIGGER_HAPPY2),
+    (0x0004_0000, KeyCode::BTN_TRIGGER_HAPPY3),
+    (0x0000_0100, KeyCode::BTN_TRIGGER_HAPPY4),
+    (0x0000_0010, KeyCode::BTN_TRIGGER_HAPPY5),
+    (0x0400_0000, KeyCode::BTN_TRIGGER_HAPPY6),
+    (0x0040_0000, KeyCode::BTN_TRIGGER_HAPPY7),
+];
+
+impl OldDecode {
+    /// One wake: every report read, then a sync if anything came of them.
+    fn fetch(&mut self, reports: &[Vec<u8>]) -> Vec<(u16, u16, i32)> {
+        let mut out = Vec::new();
+        for report in reports {
+            self.consume(report, &mut out);
+        }
+        if !out.is_empty() {
+            out.push((EventType::SYNCHRONIZATION.0, 0, 0));
+        }
+        out
+    }
+
+    fn consume(&mut self, report: &[u8], out: &mut Vec<(u16, u16, i32)>) {
+        let Some((&id, payload)) = report.split_first() else {
+            return;
+        };
+        if [0x42, 0x45, 0x47].contains(&id) {
+            if !self.connected {
+                self.note_connected(true, out);
+            }
+            self.decode(payload, out);
+        } else if (id == 0x79 || id == 0x46) && !payload.is_empty() {
+            self.note_connected(payload[0] == 2, out);
+        }
+    }
+
+    fn note_connected(&mut self, connected: bool, out: &mut Vec<(u16, u16, i32)>) {
+        if connected == self.connected {
+            return;
+        }
+        self.connected = connected;
+        if connected {
+            return;
+        }
+        for (&code, &value) in &self.buttons {
+            if value != 0 {
+                out.push((EventType::KEY.0, code, 0));
+            }
+        }
+        self.buttons.clear();
+    }
+
+    fn decode(&mut self, payload: &[u8], out: &mut Vec<(u16, u16, i32)>) {
+        let Some(state) = triton::decode_state(payload) else {
+            return;
+        };
+        for &(bit, key) in &OLD_BUTTONS {
+            let value = i32::from(state.buttons & bit != 0);
+            let previous = self.buttons.insert(key.code(), value).unwrap_or(0);
+            if previous != value {
+                out.push((EventType::KEY.0, key.code(), value));
+            }
+        }
+        let hat = triton::hat_for(state.buttons);
+        if hat != self.hat {
+            if hat.0 != self.hat.0 {
+                out.push((EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0X.0, hat.0));
+            }
+            if hat.1 != self.hat.1 {
+                out.push((EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0Y.0, hat.1));
+            }
+            self.hat = hat;
+        }
+        let readings = [
+            (AbsoluteAxisCode::ABS_X, i32::from(state.left_x)),
+            (AbsoluteAxisCode::ABS_Y, -i32::from(state.left_y)),
+            (AbsoluteAxisCode::ABS_RX, i32::from(state.right_x)),
+            (AbsoluteAxisCode::ABS_RY, -i32::from(state.right_y)),
+            (AbsoluteAxisCode::ABS_Z, i32::from(state.trigger_left)),
+            (AbsoluteAxisCode::ABS_RZ, i32::from(state.trigger_right)),
+        ];
+        for (axis, reading) in readings {
+            let value = reading.clamp(-32768, 32767);
+            if self.axes.insert(axis.0, value) != Some(value) {
+                out.push((EventType::ABSOLUTE.0, axis.0, value));
+            }
+        }
+    }
+
+    fn held_keys(&self) -> Vec<u16> {
+        self.buttons
+            .iter()
+            .filter(|(_, &value)| value != 0)
+            .map(|(&code, _)| code)
+            .collect()
+    }
+}
+
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn draw(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, limit: u64) -> u64 {
+        self.draw() % limit
+    }
+}
+
+/// What a pad might send next: mostly state near the last one, now and then anything at all.
+fn random_report(rng: &mut Xorshift, buttons: &mut u32, sticks: &mut [i16; 6]) -> Vec<u8> {
+    let mut report = match rng.below(40) {
+        0 => vec![REPORT_WIRELESS, [1, 2, 2, 0, 7][rng.below(5) as usize]],
+        1 => vec![0x46, [1, 2, 2][rng.below(3) as usize]],
+        2 => vec![[0x00, 0x01, 0x43, 0x79, 0xFF][rng.below(5) as usize]],
+        3 => {
+            let mut short = vec![REPORT_STATE];
+            short.extend_from_slice(&state(*buttons, 1, 2, 3, 4, 5, 6)[..rng.below(17) as usize]);
+            return short;
+        }
+        _ => {
+            match rng.below(8) {
+                0 => *buttons = rng.draw() as u32,
+                1 => *buttons = 0,
+                2..=5 => *buttons ^= 1 << rng.below(32),
+                _ => {}
+            }
+            for stick in sticks.iter_mut() {
+                match rng.below(12) {
+                    0 => *stick = i16::MIN,
+                    1 => *stick = i16::MAX,
+                    2 => *stick = 0,
+                    3..=6 => *stick = rng.draw() as i16,
+                    _ => {}
+                }
+            }
+            let [tl, tr, lx, ly, rx, ry] = *sticks;
+            let id = [REPORT_STATE, 0x45, REPORT_STATE_TIMESTAMP][rng.below(3) as usize];
+            let mut report = vec![id];
+            report.extend_from_slice(&state(*buttons, tl, tr, lx, ly, rx, ry));
+            report
+        }
+    };
+    // Whole 64-byte reports, as hidraw hands them over: several can then wait for one read.
+    report.resize(64, 0);
+    report
+}
+
+#[test]
+fn random_report_streams_decode_to_the_events_the_map_decode_gave() {
+    let mut fake = needs_pty!();
+    let mut source = triton::Source::open(fake.slave.as_path()).expect("open");
+    let unread = rustix::fs::open(
+        fake.slave.as_path(),
+        rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY | rustix::fs::OFlags::NONBLOCK,
+        rustix::fs::Mode::empty(),
+    )
+    .expect("the node again, to see what waits in it");
+    let mut old = OldDecode::default();
+    for seed in 1..=6u64 {
+        let mut rng = Xorshift(0x9E37_79B9_7F4A_7C15 ^ seed);
+        let (mut buttons, mut sticks) = (0u32, [0i16; 6]);
+        for wake in 0..400 {
+            let mut reports = Vec::new();
+            for _ in 0..1 + rng.below(6) {
+                let report = random_report(&mut rng, &mut buttons, &mut sticks);
+                let whole = report.len() == 64;
+                reports.push(report);
+                if !whole {
+                    // A short report is read with whatever follows it: it goes alone.
+                    break;
+                }
+            }
+            if reports.len() > 1 && reports.last().is_some_and(|last| last.len() != 64) {
+                reports.pop();
+            }
+            let bytes: usize = reports.iter().map(Vec::len).sum();
+            for report in &reports {
+                fake.master.write_all(report).expect("write a report");
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while (rustix::io::ioctl_fionread(&unread).expect("FIONREAD") as usize) < bytes {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the pty kept the reports"
+                );
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            let expected = old.fetch(&reports);
+            let got: Vec<(u16, u16, i32)> = fetch(&mut source)
+                .expect("a wake with reports in it")
+                .iter()
+                .map(|event| (event.event_type().0, event.code(), event.value()))
+                .collect();
+            assert_eq!(got, expected, "seed {seed}, wake {wake}: {reports:02x?}");
+            assert_eq!(
+                source.held_keys(),
+                old.held_keys(),
+                "seed {seed}, wake {wake}"
+            );
+            assert_eq!(
+                source.connected(),
+                old.connected,
+                "seed {seed}, wake {wake}"
+            );
+        }
+    }
+}

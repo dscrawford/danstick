@@ -44,6 +44,10 @@ pub struct Republisher {
     /// Whether every event read is kept aside for a watcher, as well as forwarded.
     tap: bool,
     tapped: Vec<InputEvent>,
+    /// What a game asked of the clone being serviced, kept for its room.
+    asked: Vec<InputEvent>,
+    /// What one source event became for the clone, kept for its room.
+    translated: Vec<InputEvent>,
 }
 
 impl Republisher {
@@ -57,6 +61,8 @@ impl Republisher {
             started: Instant::now(),
             tap: false,
             tapped: Vec::new(),
+            asked: Vec::new(),
+            translated: Vec::new(),
         }
     }
 
@@ -166,10 +172,10 @@ impl Republisher {
         let held = vpad.source.held_keys();
         let mut frame: Vec<InputEvent> = Vec::new();
         for code in held {
-            frame.extend(vpad.outgoing(InputEvent::new(EventType::KEY.0, code, 0)));
+            vpad.outgoing(InputEvent::new(EventType::KEY.0, code, 0), &mut frame);
         }
         for event in vpad.held_releases() {
-            frame.extend(vpad.outgoing(event));
+            vpad.outgoing(event, &mut frame);
         }
         frame.extend(vpad.outgoing_release_all());
         if frame.is_empty() {
@@ -262,7 +268,8 @@ impl Republisher {
             };
             vpad.tracker
                 .apply(shaped.event_type().0, shaped.code(), shaped.value());
-            for outgoing in vpad.outgoing(shaped) {
+            vpad.outgoing(shaped, &mut self.translated);
+            for outgoing in self.translated.drain(..) {
                 vpad.sort(outgoing, stale, &mut self.frame);
             }
         }
@@ -393,7 +400,7 @@ impl Republisher {
             let mut frame = Vec::with_capacity(due.len() + 1);
             for event in due {
                 vpad.tracker.apply(event.event_type().0, event.code(), 0);
-                frame.extend(vpad.outgoing(event));
+                vpad.outgoing(event, &mut frame);
             }
             if frame.is_empty() {
                 continue;
@@ -422,11 +429,12 @@ impl Republisher {
         let Some(vpad) = self.pads.get_mut(index) else {
             return;
         };
-        let Ok(events) = vpad.clone.fetch_events() else {
+        self.asked.clear();
+        if vpad.clone.fetch_into(&mut self.asked).is_err() {
             return;
-        };
+        }
         let now_ms = self.started.elapsed().as_millis() as u64;
-        for event in events {
+        for event in self.asked.drain(..) {
             match event.destructure() {
                 evdev::EventSummary::UInput(uinput, code, _) => match code {
                     evdev::UInputCode::UI_FF_UPLOAD => vpad.proxy_upload(uinput),

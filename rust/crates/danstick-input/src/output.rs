@@ -23,12 +23,32 @@ impl From<VirtualDevice> for Output {
     }
 }
 
+/// The bytes the kernel reads a slice of events as.
+#[allow(unsafe_code)]
+fn as_bytes(events: &[InputEvent]) -> &[u8] {
+    // SAFETY: `InputEvent` is `repr(transparent)` over `input_event`, integers with no padding.
+    unsafe { std::slice::from_raw_parts(events.as_ptr().cast(), std::mem::size_of_val(events)) }
+}
+
+/// Write all of `data` in as few writes as the descriptor takes it in: one, on uinput.
+fn write_whole(fd: BorrowedFd<'_>, mut data: &[u8]) -> std::io::Result<()> {
+    while !data.is_empty() {
+        match rustix::io::write(fd, data) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(count) => data = &data[count..],
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 impl Output {
-    /// Post one frame, as `VirtualDevice::emit` does.
+    /// Post one frame, which ends in its own `SYN_REPORT`, in one write.
     #[inline]
     pub fn emit(&mut self, events: &[InputEvent]) -> std::io::Result<()> {
         match self {
-            Output::Uinput(device) => device.emit(events),
+            Output::Uinput(device) => write_whole(device.as_fd(), as_bytes(events)),
             #[cfg(feature = "bench")]
             Output::Sink(sink) => sink.emit(events),
         }
@@ -37,10 +57,21 @@ impl Output {
     /// What a game asked of the clone since the last read.
     #[inline]
     pub fn fetch_events(&mut self) -> std::io::Result<Vec<InputEvent>> {
+        let mut events = Vec::new();
+        self.fetch_into(&mut events)?;
+        Ok(events)
+    }
+
+    /// Append what a game asked of the clone since the last read.
+    #[inline]
+    pub fn fetch_into(&mut self, out: &mut Vec<InputEvent>) -> std::io::Result<()> {
         match self {
-            Output::Uinput(device) => Ok(device.fetch_events()?.collect()),
+            Output::Uinput(device) => {
+                out.extend(device.fetch_events()?);
+                Ok(())
+            }
             #[cfg(feature = "bench")]
-            Output::Sink(sink) => sink.fetch_events(),
+            Output::Sink(sink) => sink.fetch_into(out),
         }
     }
 
@@ -193,7 +224,7 @@ mod sink {
     use evdev::{EventType, FFEffectData, FFEffectKind, FFReplay, FFTrigger, InputEvent};
     use evdev::{UInputCode, UInputEvent};
 
-    use super::{Erase, Upload};
+    use super::{write_whole, Erase, Upload};
 
     /// One `struct input_event` as a 64-bit kernel lays it out: seconds, microseconds, type,
     /// code, value.
@@ -206,10 +237,9 @@ mod sink {
     /// Test and bench only: a clone with no uinput device behind it.
     ///
     /// Frames go out on one descriptor as raw `input_event` records stamped with the wall clock
-    /// at the write, as the kernel stamps what uinput is given. They go in the same `write`
-    /// calls evdev's `VirtualDevice::emit` makes: the frame, an empty write, a lone `SYN_REPORT`,
-    /// an empty write. What a game would ask of the clone is read from the other descriptor in
-    /// the same records: an `EV_FF` play, or an `EV_UINPUT` request whose sixteen timestamp bytes
+    /// at the write, as the kernel stamps what uinput is given, in the one `write` a frame that
+    /// uinput gets. What a game would ask of the clone is read from the other descriptor in the
+    /// same records: an `EV_FF` play, or an `EV_UINPUT` request whose sixteen timestamp bytes
     /// carry the effect ([`Sink::upload`]), since no ioctl can fetch it. Nothing answers the
     /// request, so the two ioctls and the `dup` uinput costs per upload are not made.
     #[derive(Debug)]
@@ -227,18 +257,6 @@ mod sink {
         out[18..20].copy_from_slice(&code.to_ne_bytes());
         out[20..].copy_from_slice(&value.to_ne_bytes());
         out
-    }
-
-    /// evdev's `fd_write_all`: it writes until a write takes nothing, so one more than needed.
-    fn write_all(fd: &OwnedFd, mut data: &[u8]) -> std::io::Result<()> {
-        loop {
-            match rustix::io::write(fd, data) {
-                Ok(0) => return Ok(()),
-                Ok(count) => data = &data[count..],
-                Err(rustix::io::Errno::INTR) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
     }
 
     impl Sink {
@@ -301,18 +319,13 @@ mod sink {
                     event.value(),
                 ));
             }
-            write_all(&self.events, &self.bytes)?;
-            write_all(
-                &self.events,
-                &record(time, EventType::SYNCHRONIZATION.0, 0, 0),
-            )
+            write_whole(self.events.as_fd(), &self.bytes)
         }
 
-        pub(super) fn fetch_events(&mut self) -> std::io::Result<Vec<InputEvent>> {
+        pub(super) fn fetch_into(&mut self, out: &mut Vec<InputEvent>) -> std::io::Result<()> {
             let mut buffer = [0u8; READ_RECORDS * RECORD_BYTES];
             let size = rustix::io::read(&self.requests, &mut buffer)?;
             let records = buffer[..size].as_chunks::<RECORD_BYTES>().0;
-            let mut events = Vec::with_capacity(records.len());
             for bytes in records {
                 let u16_at = |at: usize| u16::from_ne_bytes([bytes[at], bytes[at + 1]]);
                 let kind = u16_at(16);
@@ -334,9 +347,9 @@ mod sink {
                     });
                     self.pending.push((value, id, effect));
                 }
-                events.push(InputEvent::new(kind, code, value));
+                out.push(InputEvent::new(kind, code, value));
             }
-            Ok(events)
+            Ok(())
         }
 
         fn take(&mut self, event: UInputEvent) -> std::io::Result<Request> {
@@ -401,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_reaches_a_sink_as_input_events_in_the_writes_uinput_is_given() {
+    fn a_frame_reaches_a_sink_as_input_events_in_the_one_write_uinput_is_given() {
         let (mut output, mut clone, _game) = sink();
         let frame = [
             InputEvent::new(EventType::KEY.0, 0x130, 1),
@@ -429,9 +442,8 @@ mod tests {
                 )
             })
             .collect();
-        // evdev's emit ends every batch with a SYN_REPORT of its own, after the frame's.
-        assert_eq!(seen, [(1, 0x130, 1), (3, 0, -7), (0, 0, 0), (0, 0, 0)]);
-        assert_eq!(size, 4 * RECORD_BYTES, "a whole number of records");
+        assert_eq!(seen, [(1, 0x130, 1), (3, 0, -7), (0, 0, 0)]);
+        assert_eq!(size, 3 * RECORD_BYTES, "a whole number of records");
         for record in records {
             let mut seconds = [0u8; 8];
             seconds.copy_from_slice(&record[..8]);
@@ -439,8 +451,7 @@ mod tests {
             assert!((now - 1..=now).contains(&stamped), "stamped {stamped}");
         }
         if let (Some(before), Some(after)) = (before, after) {
-            // The frame, an empty write, the SYN_REPORT, an empty write: evdev's fd_write_all.
-            assert_eq!(after - before, 4, "write syscalls for one frame");
+            assert_eq!(after - before, 1, "write syscalls for one frame");
         } else {
             eprintln!("skipped: no /proc/thread-self/io to count writes with");
         }
@@ -514,5 +525,56 @@ mod tests {
             panic!("not an erase: {:?}", events[2]);
         };
         assert_eq!(output.begin_erase(erase).expect("the erase").effect_id(), 2);
+    }
+}
+
+#[cfg(test)]
+mod raw_tests {
+    use evdev::{EventType, InputEvent};
+
+    use super::{as_bytes, write_whole};
+    use std::io::Read;
+    use std::os::fd::AsFd;
+
+    #[test]
+    fn a_frame_is_handed_over_as_the_kernels_own_records_in_order() {
+        let frame = [
+            InputEvent::new(EventType::KEY.0, 0x130, 1),
+            InputEvent::new(EventType::ABSOLUTE.0, 1, -7),
+            InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0),
+        ];
+        let bytes = as_bytes(&frame);
+        let record = std::mem::size_of::<InputEvent>();
+        assert_eq!(bytes.len(), 3 * record);
+        // Type, code and value are the last eight bytes of a record on every Linux ABI.
+        let seen: Vec<(u16, u16, i32)> = bytes
+            .chunks_exact(record)
+            .map(|r| {
+                let r = &r[record - 8..];
+                (
+                    u16::from_ne_bytes([r[0], r[1]]),
+                    u16::from_ne_bytes([r[2], r[3]]),
+                    i32::from_ne_bytes([r[4], r[5], r[6], r[7]]),
+                )
+            })
+            .collect();
+        assert_eq!(seen, [(1, 0x130, 1), (3, 1, -7), (0, 0, 0)]);
+    }
+
+    #[test]
+    fn all_that_is_given_is_written_and_nothing_is_written_for_nothing() {
+        let (mut read, write) = std::io::pipe().expect("a pipe");
+        write_whole(write.as_fd(), &[]).expect("nothing to write");
+        // More than a pipe holds at once.
+        let data: Vec<u8> = (0..300_000u32).map(|at| at as u8).collect();
+        let expected = data.clone();
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            read.read_to_end(&mut got).expect("read");
+            got
+        });
+        write_whole(write.as_fd(), &data).expect("write");
+        drop(write);
+        assert_eq!(reader.join().expect("the reader"), expected);
     }
 }

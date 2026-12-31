@@ -464,21 +464,36 @@ impl Translator {
 
     /// The clone's events for one source event, only those whose value changed.
     pub fn translate(&mut self, kind: u16, code: u16, value: i32) -> Vec<Out> {
-        let mut touched: Vec<Control> = Vec::new();
         let mut out = Vec::new();
+        self.translate_each(kind, code, value, |event| out.push(event));
+        out
+    }
+
+    /// [`translate`](Self::translate), handing each event to `emit` as it is decided.
+    pub fn translate_each(&mut self, kind: u16, code: u16, value: i32, mut emit: impl FnMut(Out)) {
+        let mut send = |last: &mut BTreeMap<(u16, u16), i32>, kind, code, value| {
+            if last.insert((kind, code), value) != Some(value) {
+                emit(Out { kind, code, value });
+            }
+        };
         match kind {
             EV_KEY => {
                 if self.carried_keys.contains(&code) {
-                    self.push(&mut out, EV_KEY, code, i32::from(value != 0));
+                    send(&mut self.last, EV_KEY, code, i32::from(value != 0));
                 }
-                if let Some(controls) = self.keys.get(&code).cloned() {
-                    let pressed = if value != 0 { 1.0 } else { 0.0 };
-                    for control in controls {
-                        self.pressed
-                            .entry(control)
-                            .or_default()
-                            .insert((code, 0), pressed);
-                        touched.push(control);
+                let Some(controls) = self.keys.get(&code) else {
+                    return;
+                };
+                let pressed = if value != 0 { 1.0 } else { 0.0 };
+                for &control in controls {
+                    self.pressed
+                        .entry(control)
+                        .or_default()
+                        .insert((code, 0), pressed);
+                }
+                for &control in controls {
+                    if let Some((kind, code, value)) = self.output_for(control) {
+                        send(&mut self.last, kind, code, value);
                     }
                 }
             }
@@ -486,36 +501,36 @@ impl Translator {
                 if self.carried_axes.contains(&code) {
                     if let Some(span) = self.spans.get(&code) {
                         let scaled = (position(*span, value) * f64::from(STICK_MAX)).round() as i32;
-                        self.push(&mut out, EV_ABS, code, scaled.clamp(STICK_MIN, STICK_MAX));
+                        let scaled = scaled.clamp(STICK_MIN, STICK_MAX);
+                        send(&mut self.last, EV_ABS, code, scaled);
                     }
                 }
-                if let Some(controls) = self.axes.get(&code).cloned() {
-                    let fraction = if HAT_CODES.contains(&code) {
-                        f64::from(value.signum())
-                    } else {
-                        self.spans
-                            .get(&code)
-                            .map(|span| position(*span, value))
-                            .unwrap_or(0.0)
-                    };
-                    for (control, sign) in controls {
-                        let along = (fraction * f64::from(sign)).clamp(0.0, 1.0);
-                        self.pressed
-                            .entry(control)
-                            .or_default()
-                            .insert((code, sign), along);
-                        touched.push(control);
+                let Some(controls) = self.axes.get(&code) else {
+                    return;
+                };
+                let fraction = if HAT_CODES.contains(&code) {
+                    f64::from(value.signum())
+                } else {
+                    self.spans
+                        .get(&code)
+                        .map(|span| position(*span, value))
+                        .unwrap_or(0.0)
+                };
+                for &(control, sign) in controls {
+                    let along = (fraction * f64::from(sign)).clamp(0.0, 1.0);
+                    self.pressed
+                        .entry(control)
+                        .or_default()
+                        .insert((code, sign), along);
+                }
+                for &(control, _) in controls {
+                    if let Some((kind, code, value)) = self.output_for(control) {
+                        send(&mut self.last, kind, code, value);
                     }
                 }
             }
             _ => {}
         }
-        for control in touched {
-            if let Some((kind, code, value)) = self.output_for(control) {
-                self.push(&mut out, kind, code, value);
-            }
-        }
-        out
     }
 
     fn at(&self, control: Control) -> f64 {

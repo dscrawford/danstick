@@ -1130,19 +1130,23 @@ impl VirtualPad {
         Some(InputEvent::new(event.event_type().0, code, value))
     }
 
-    /// What the clone is given for one shaped source event: itself, or its
+    /// Append what the clone is given for one shaped source event: itself, or its
     /// translation onto the 360 layout.
-    pub fn outgoing(&mut self, event: InputEvent) -> Vec<InputEvent> {
-        let outs = if let Some(translator) = self.translator.as_mut() {
-            translator.translate(event.event_type().0, event.code(), event.value())
+    pub fn outgoing(&mut self, event: InputEvent, frame: &mut Vec<InputEvent>) {
+        let (kind, code, value) = (event.event_type().0, event.code(), event.value());
+        if let Some(translator) = self.translator.as_mut() {
+            translator.translate_each(kind, code, value, |out| {
+                frame.push(InputEvent::new(out.kind, out.code, out.value));
+            });
         } else if let Some(twins) = self.twins.as_mut() {
-            twins.translate(event.event_type().0, event.code(), event.value())
+            let outs = twins.translate(kind, code, value);
+            frame.extend(
+                outs.iter()
+                    .map(|out| InputEvent::new(out.kind, out.code, out.value)),
+            );
         } else {
-            return vec![event];
-        };
-        outs.into_iter()
-            .map(|out| InputEvent::new(out.kind, out.code, out.value))
-            .collect()
+            frame.push(event);
+        }
     }
 
     /// Drive this clone by another capture from now on, letting go of whatever

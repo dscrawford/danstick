@@ -215,18 +215,23 @@ pub fn parse_request(datagram: &[u8]) -> Option<Incoming> {
     Some(Incoming { client_id, request })
 }
 
-fn message(kind: Kind, server_id: u32, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(HEADER_BYTES + payload.len());
-    out.extend_from_slice(&SERVER_MAGIC);
-    out.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
+/// A message's twenty header bytes and its payload into `out`, checksum filled in.
+fn write_message(out: &mut [u8], kind: Kind, server_id: u32, payload_bytes: usize) {
+    out[0..4].copy_from_slice(&SERVER_MAGIC);
+    out[4..6].copy_from_slice(&PROTOCOL_VERSION.to_le_bytes());
     // Length includes type field (4 bytes).
-    out.extend_from_slice(&((payload.len() as u16 + 4).to_le_bytes()));
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&server_id.to_le_bytes());
-    out.extend_from_slice(&(kind as u32).to_le_bytes());
-    out.extend_from_slice(payload);
-    let crc = crc32(&out);
+    out[6..8].copy_from_slice(&((payload_bytes as u16 + 4).to_le_bytes()));
+    out[8..12].copy_from_slice(&0u32.to_le_bytes());
+    out[12..16].copy_from_slice(&server_id.to_le_bytes());
+    out[16..20].copy_from_slice(&(kind as u32).to_le_bytes());
+    let crc = crc32(out);
     out[8..12].copy_from_slice(&crc.to_le_bytes());
+}
+
+fn message(kind: Kind, server_id: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; HEADER_BYTES + payload.len()];
+    out[HEADER_BYTES..].copy_from_slice(payload);
+    write_message(&mut out, kind, server_id, payload.len());
     out
 }
 
@@ -239,32 +244,44 @@ pub fn port_reply(server_id: u32, port: &Port) -> Vec<u8> {
 }
 
 pub fn pad_reply(server_id: u32, port: &Port, counter: u32, pad: &Pad) -> Vec<u8> {
-    let mut body = Vec::with_capacity(PAD_DATA_BYTES);
-    body.extend_from_slice(&port.bytes(true));
-    body.extend_from_slice(&counter.to_le_bytes());
-    body.extend_from_slice(&pad.buttons.to_le_bytes());
-    body.push(pad.home);
-    body.push(pad.touch_click);
-    body.push(pad.left_x);
-    body.push(pad.left_y);
-    body.push(pad.right_x);
-    body.push(pad.right_y);
-    body.extend_from_slice(&pad.analog);
+    pad_packet(server_id, port, counter, pad).to_vec()
+}
+
+/// [`pad_reply`] without the heap: the server sends one of these for every sample.
+pub fn pad_packet(server_id: u32, port: &Port, counter: u32, pad: &Pad) -> [u8; MAX_PACKET_BYTES] {
+    let mut out = [0u8; MAX_PACKET_BYTES];
+    let mut at = HEADER_BYTES;
+    let mut put = |bytes: &[u8]| {
+        out[at..at + bytes.len()].copy_from_slice(bytes);
+        at += bytes.len();
+    };
+    put(&port.bytes(true));
+    put(&counter.to_le_bytes());
+    put(&pad.buttons.to_le_bytes());
+    put(&[
+        pad.home,
+        pad.touch_click,
+        pad.left_x,
+        pad.left_y,
+        pad.right_x,
+        pad.right_y,
+    ]);
+    put(&pad.analog);
     for touch in &pad.touch {
-        body.push(u8::from(touch.down));
-        body.push(touch.id);
-        body.extend_from_slice(&touch.x.to_le_bytes());
-        body.extend_from_slice(&touch.y.to_le_bytes());
+        put(&[u8::from(touch.down), touch.id]);
+        put(&touch.x.to_le_bytes());
+        put(&touch.y.to_le_bytes());
     }
-    body.extend_from_slice(&pad.motion.timestamp_us.to_le_bytes());
+    put(&pad.motion.timestamp_us.to_le_bytes());
     for value in pad.motion.accel {
-        body.extend_from_slice(&value.to_le_bytes());
+        put(&value.to_le_bytes());
     }
     for value in pad.motion.gyro {
-        body.extend_from_slice(&value.to_le_bytes());
+        put(&value.to_le_bytes());
     }
-    debug_assert_eq!(body.len(), PAD_DATA_BYTES);
-    message(Kind::PadData, server_id, &body)
+    debug_assert_eq!(at, MAX_PACKET_BYTES);
+    write_message(&mut out, Kind::PadData, server_id, PAD_DATA_BYTES);
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -357,15 +374,28 @@ pub const ANALOG_ORDER: [&str; 12] = [
     "l2",
 ];
 
-/// CRC-32/ISO-HDLC (bitwise, not table-driven: negligible overhead).
+/// CRC-32/ISO-HDLC's table for the reflected polynomial (0x04C11DB7 bit-reversed).
+const CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut crc = byte as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+            bit += 1;
+        }
+        table[byte] = crc;
+        byte += 1;
+    }
+    table
+};
+
+/// CRC-32/ISO-HDLC, a table look-up a byte.
 pub fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &byte in bytes {
-        crc ^= byte as u32;
-        for _ in 0..8 {
-            // Reflected polynomial (0x04C11DB7 bit-reversed).
-            crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
-        }
+        crc = (crc >> 8) ^ CRC_TABLE[((crc ^ byte as u32) & 0xFF) as usize];
     }
     !crc
 }

@@ -27,6 +27,10 @@ pub struct Motion {
     socket: UdpSocket,
     clients: HashMap<SocketAddr, Client>,
     counters: [u32; MAX_SLOTS],
+    /// What the last pass published for each slot.
+    last: [Option<(Port, Pad)>; MAX_SLOTS],
+    /// Whether every subscriber has been through a whole pass since any of them changed.
+    settled: bool,
 }
 
 impl Motion {
@@ -39,6 +43,8 @@ impl Motion {
             socket,
             clients: HashMap::new(),
             counters: [0; MAX_SLOTS],
+            last: [None; MAX_SLOTS],
+            settled: false,
         })
     }
 
@@ -91,9 +97,12 @@ impl Motion {
             Request::PadData(subscribe) => {
                 let sent = match self.clients.get(&from) {
                     Some(client) if client.subscribe == subscribe => client.sent,
-                    Some(_) => [None; MAX_SLOTS],
-                    None => {
-                        info!("motion: {from} subscribed ({subscribe:?})");
+                    known => {
+                        if known.is_none() {
+                            info!("motion: {from} subscribed ({subscribe:?})");
+                        }
+                        // Somebody owed every picture is found by looking at every subscriber.
+                        self.settled = false;
                         [None; MAX_SLOTS]
                     }
                 };
@@ -118,45 +127,64 @@ impl Motion {
         if !self.has_clients() {
             return;
         }
-        let mut ports = Vec::new();
-        let mut pads = Vec::new();
-        for vpad in seated.iter().filter(|vpad| !vpad.gone) {
-            ports.push(port_of(vpad));
-            pads.push(*vpad.tracker.pad());
+        let now = Instant::now();
+        if !self.begin(now) {
+            return;
         }
-        self.publish(&ports, &pads);
+        for vpad in seated.iter().filter(|vpad| !vpad.gone) {
+            // Only the first players have a slot; the rest are not worth describing.
+            if slot_of(vpad.player) as usize >= MAX_SLOTS {
+                continue;
+            }
+            self.publish_one(&port_of(vpad), vpad.tracker.pad());
+        }
+        self.settled = true;
     }
 
     pub fn publish_at(&mut self, now: Instant, ports: &[Port], pads: &[Pad]) {
-        self.expire(now);
-        if self.clients.is_empty() {
+        if !self.begin(now) {
             return;
         }
         for (port, pad) in ports.iter().zip(pads) {
-            let slot = port.slot as usize;
-            if slot >= MAX_SLOTS {
-                continue;
-            }
-            let interested: Vec<SocketAddr> = self
-                .clients
-                .iter()
-                .filter(|(_, client)| {
-                    client.subscribe.covers(port) && client.sent[slot].as_ref() != Some(pad)
-                })
-                .map(|(address, _)| *address)
-                .collect();
-            if interested.is_empty() {
-                continue;
-            }
-            self.counters[slot] = self.counters[slot].wrapping_add(1);
-            let packet = dsu::pad_reply(SERVER_ID, port, self.counters[slot], pad);
-            for address in interested {
-                self.send(address, &packet);
-                if let Some(client) = self.clients.get_mut(&address) {
-                    client.sent[slot] = Some(*pad);
-                }
-            }
+            self.publish_one(port, pad);
         }
+        self.settled = true;
+    }
+
+    /// Starts a pass: whether anybody is still listening.
+    fn begin(&mut self, now: Instant) -> bool {
+        self.expire(now);
+        // A pass that looks at every subscriber says afresh what each slot was sent.
+        if !self.settled {
+            self.last = [None; MAX_SLOTS];
+        }
+        !self.clients.is_empty()
+    }
+
+    /// One pad's picture to each subscriber who has not been sent it.
+    fn publish_one(&mut self, port: &Port, pad: &Pad) {
+        let slot = port.slot as usize;
+        if slot >= MAX_SLOTS {
+            return;
+        }
+        // Unchanged since every subscriber was sent it: nobody to look for.
+        if self.settled && self.last[slot] == Some((*port, *pad)) {
+            return;
+        }
+        let mut packet = None;
+        for (address, client) in &mut self.clients {
+            if !client.subscribe.covers(port) || client.sent[slot].as_ref() == Some(pad) {
+                continue;
+            }
+            let counter = &mut self.counters[slot];
+            let packet = packet.get_or_insert_with(|| {
+                *counter = counter.wrapping_add(1);
+                dsu::pad_packet(SERVER_ID, port, *counter, pad)
+            });
+            send(&self.socket, *address, packet);
+            client.sent[slot] = Some(*pad);
+        }
+        self.last[slot] = Some((*port, *pad));
     }
 
     /// Forget anyone who has not asked lately.
@@ -172,13 +200,17 @@ impl Motion {
     }
 
     fn send(&self, to: SocketAddr, packet: &[u8]) {
-        match self.socket.send_to(packet, to) {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                debug!("motion: {to} is not draining, dropping a sample");
-            }
-            Err(error) => warn!("motion: could not answer {to}: {error}"),
+        send(&self.socket, to, packet);
+    }
+}
+
+fn send(socket: &UdpSocket, to: SocketAddr, packet: &[u8]) {
+    match socket.send_to(packet, to) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            debug!("motion: {to} is not draining, dropping a sample");
         }
+        Err(error) => warn!("motion: could not answer {to}: {error}"),
     }
 }
 
@@ -196,9 +228,14 @@ fn port_of(vpad: &VirtualPad) -> Port {
     port_for(vpad.player, has_motion)
 }
 
+/// The DSU slot a player's pad is described at.
+fn slot_of(player: u32) -> u8 {
+    player.saturating_sub(1) as u8
+}
+
 pub fn port_for(player: u32, has_motion: bool) -> Port {
     Port {
-        slot: player.saturating_sub(1) as u8,
+        slot: slot_of(player),
         connected: Connected::Yes,
         model: if has_motion {
             Model::FullGyro
