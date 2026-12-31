@@ -320,7 +320,7 @@ fn generate(
                             at_ns: now_ns(),
                         });
                     }
-                } else {
+                } else if hand.delivered == hand.mask {
                     hand.mask |= bit;
                     hand.pressed = true;
                     hand.run.sent.push(Sent {
@@ -329,6 +329,8 @@ fn generate(
                         at_ns: now_ns(),
                     });
                 }
+                // Otherwise the last release is still not on the pad: a press now would share
+                // its report, and two changes in one report arrive in bit order, not this one.
             }
             if point.streams.gyro() && tick.is_multiple_of(gyro_every) {
                 hand.imu_tick = hand.imu_tick.wrapping_add(gyro_step_us);
