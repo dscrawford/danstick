@@ -57,10 +57,21 @@ impl Output {
     /// What a game asked of the clone since the last read.
     #[inline]
     pub fn fetch_events(&mut self) -> std::io::Result<Vec<InputEvent>> {
+        let mut events = Vec::new();
+        self.fetch_into(&mut events)?;
+        Ok(events)
+    }
+
+    /// Append what a game asked of the clone since the last read.
+    #[inline]
+    pub fn fetch_into(&mut self, out: &mut Vec<InputEvent>) -> std::io::Result<()> {
         match self {
-            Output::Uinput(device) => Ok(device.fetch_events()?.collect()),
+            Output::Uinput(device) => {
+                out.extend(device.fetch_events()?);
+                Ok(())
+            }
             #[cfg(feature = "bench")]
-            Output::Sink(sink) => sink.fetch_events(),
+            Output::Sink(sink) => sink.fetch_into(out),
         }
     }
 
@@ -311,11 +322,10 @@ mod sink {
             write_whole(self.events.as_fd(), &self.bytes)
         }
 
-        pub(super) fn fetch_events(&mut self) -> std::io::Result<Vec<InputEvent>> {
+        pub(super) fn fetch_into(&mut self, out: &mut Vec<InputEvent>) -> std::io::Result<()> {
             let mut buffer = [0u8; READ_RECORDS * RECORD_BYTES];
             let size = rustix::io::read(&self.requests, &mut buffer)?;
             let records = buffer[..size].as_chunks::<RECORD_BYTES>().0;
-            let mut events = Vec::with_capacity(records.len());
             for bytes in records {
                 let u16_at = |at: usize| u16::from_ne_bytes([bytes[at], bytes[at + 1]]);
                 let kind = u16_at(16);
@@ -337,9 +347,9 @@ mod sink {
                     });
                     self.pending.push((value, id, effect));
                 }
-                events.push(InputEvent::new(kind, code, value));
+                out.push(InputEvent::new(kind, code, value));
             }
-            Ok(events)
+            Ok(())
         }
 
         fn take(&mut self, event: UInputEvent) -> std::io::Result<Request> {
