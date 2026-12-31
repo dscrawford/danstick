@@ -115,7 +115,34 @@ const BUTTONS: [(u32, KeyCode); 20] = [
     (RIGHT_PAD_CLICK, KeyCode::BTN_TRIGGER_HAPPY7),
 ];
 
+/// Every bit of a report's buttons that is a key.
+const ALL_BUTTONS: u32 = {
+    let mut all = 0;
+    let mut index = 0;
+    while index < BUTTONS.len() {
+        all |= BUTTONS[index].0;
+        index += 1;
+    }
+    all
+};
+
+/// The key codes down in a report's buttons, lowest code first.
+fn held(buttons: u32) -> [Option<u16>; BUTTONS.len()] {
+    let mut codes = [None; BUTTONS.len()];
+    let mut count = 0;
+    for &(bit, key) in &BUTTONS {
+        if buttons & bit != 0 {
+            codes[count] = Some(key.code());
+            count += 1;
+        }
+    }
+    codes[..count].sort_unstable();
+    codes
+}
+
 const STICK_MIN: i32 = -32768;
+/// An axis no report has given a value yet: outside what a reading clamps to.
+const NOT_REPORTED: i32 = i32::MIN;
 const STICK_MAX: i32 = 32767;
 const TRIGGER_MAX: i32 = 32767;
 
@@ -358,12 +385,34 @@ fn first_hidraw(dir: &Path) -> Option<PathBuf> {
     names.first().map(|name| PathBuf::from("/dev").join(name))
 }
 
+/// The events of one wake, all dated by the one clock read its first event makes.
+struct Frame<'a> {
+    out: &'a mut Vec<InputEvent>,
+    time: Option<libc::timeval>,
+}
+
+impl Frame<'_> {
+    fn push(&mut self, type_: u16, code: u16, value: i32) {
+        let time = *self.time.get_or_insert_with(|| {
+            libc::input_event::from(InputEvent::new_now(type_, code, value)).time
+        });
+        self.out.push(InputEvent::from(libc::input_event {
+            time,
+            type_,
+            code,
+            value,
+        }));
+    }
+}
+
 #[derive(Debug)]
 pub struct Source {
     fd: OwnedFd,
     path: PathBuf,
-    buttons: BTreeMap<u16, i32>,
-    axes: BTreeMap<u16, i32>,
+    /// The report's button bits as last read, only those in `BUTTONS`.
+    buttons: u32,
+    /// The six axes as last reported, in `decode`'s order; `NOT_REPORTED` until the first.
+    axes: [i32; 6],
     hat: (i32, i32),
     motion: Option<Motion>,
     /// One sample per report read and not yet taken (danstick#64).
@@ -384,8 +433,8 @@ impl Source {
         Ok(Self {
             fd,
             path: path.to_path_buf(),
-            buttons: BTreeMap::new(),
-            axes: BTreeMap::new(),
+            buttons: 0,
+            axes: [NOT_REPORTED; 6],
             hat: (0, 0),
             motion: None,
             fresh: Vec::new(),
@@ -453,6 +502,7 @@ impl Source {
 
     pub fn fetch_events(&mut self, out: &mut Vec<InputEvent>) -> io::Result<()> {
         let before = out.len();
+        let mut frame = Frame { out, time: None };
         let mut buffer = [0u8; FEATURE_REPORT_BYTES];
         let mut read_any = false;
         const MAX_REPORTS_PER_WAKE: usize = 128;
@@ -461,22 +511,22 @@ impl Source {
                 Ok(0) => break,
                 Ok(size) => {
                     read_any = true;
-                    self.consume(&buffer[..size], out);
+                    self.consume(&buffer[..size], &mut frame);
                 }
                 Err(rustix::io::Errno::AGAIN) => break,
                 Err(error) => return Err(io::Error::from(error)),
             }
         }
-        if !read_any && out.len() == before {
+        if !read_any && frame.out.len() == before {
             return Err(io::Error::from(io::ErrorKind::WouldBlock));
         }
-        if out.len() > before {
-            out.push(InputEvent::new_now(EventType::SYNCHRONIZATION.0, 0, 0));
+        if frame.out.len() > before {
+            frame.push(EventType::SYNCHRONIZATION.0, 0, 0);
         }
         Ok(())
     }
 
-    fn consume(&mut self, report: &[u8], out: &mut Vec<InputEvent>) {
+    fn consume(&mut self, report: &[u8], out: &mut Frame<'_>) {
         let Some((&id, payload)) = report.split_first() else {
             return;
         };
@@ -491,7 +541,7 @@ impl Source {
         }
     }
 
-    fn note_connected(&mut self, connected: bool, out: &mut Vec<InputEvent>) {
+    fn note_connected(&mut self, connected: bool, out: &mut Frame<'_>) {
         if connected == self.connected {
             return;
         }
@@ -505,41 +555,34 @@ impl Source {
             self.out.chore_now();
             return;
         }
-        for (&code, &value) in &self.buttons {
-            if value != 0 {
-                out.push(InputEvent::new_now(EventType::KEY.0, code, 0));
-            }
+        for code in held(self.buttons).into_iter().flatten() {
+            out.push(EventType::KEY.0, code, 0);
         }
-        self.buttons.clear();
+        self.buttons = 0;
     }
 
-    fn decode(&mut self, payload: &[u8], out: &mut Vec<InputEvent>) {
+    fn decode(&mut self, payload: &[u8], out: &mut Frame<'_>) {
         let Some(state) = decode_state(payload) else {
             return;
         };
-        for &(bit, key) in &BUTTONS {
-            let value = i32::from(state.buttons & bit != 0);
-            let previous = self.buttons.insert(key.code(), value).unwrap_or(0);
-            if previous != value {
-                out.push(InputEvent::new_now(EventType::KEY.0, key.code(), value));
+        let buttons = state.buttons & ALL_BUTTONS;
+        let changed = buttons ^ self.buttons;
+        if changed != 0 {
+            for &(bit, key) in &BUTTONS {
+                if changed & bit != 0 {
+                    out.push(EventType::KEY.0, key.code(), i32::from(buttons & bit != 0));
+                }
             }
+            self.buttons = buttons;
         }
 
         let hat = hat_for(state.buttons);
         if hat != self.hat {
             if hat.0 != self.hat.0 {
-                out.push(InputEvent::new_now(
-                    EventType::ABSOLUTE.0,
-                    AbsoluteAxisCode::ABS_HAT0X.0,
-                    hat.0,
-                ));
+                out.push(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0X.0, hat.0);
             }
             if hat.1 != self.hat.1 {
-                out.push(InputEvent::new_now(
-                    EventType::ABSOLUTE.0,
-                    AbsoluteAxisCode::ABS_HAT0Y.0,
-                    hat.1,
-                ));
+                out.push(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_HAT0Y.0, hat.1);
             }
             self.hat = hat;
         }
@@ -552,10 +595,11 @@ impl Source {
             (AbsoluteAxisCode::ABS_Z, i32::from(state.trigger_left)),
             (AbsoluteAxisCode::ABS_RZ, i32::from(state.trigger_right)),
         ];
-        for (axis, reading) in readings {
+        for ((axis, reading), last) in readings.into_iter().zip(self.axes.iter_mut()) {
             let value = reading.clamp(STICK_MIN, STICK_MAX);
-            if self.axes.insert(axis.0, value) != Some(value) {
-                out.push(InputEvent::new_now(EventType::ABSOLUTE.0, axis.0, value));
+            if *last != value {
+                *last = value;
+                out.push(EventType::ABSOLUTE.0, axis.0, value);
             }
         }
     }
@@ -579,11 +623,7 @@ impl Source {
     }
 
     pub fn held_keys(&self) -> Vec<u16> {
-        self.buttons
-            .iter()
-            .filter(|(_, &value)| value != 0)
-            .map(|(&code, _)| code)
-            .collect()
+        held(self.buttons).into_iter().flatten().collect()
     }
 }
 

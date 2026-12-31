@@ -296,6 +296,7 @@ version = "0.1.0"
 dependencies = [
  "danstick-core",
  "evdev",
+ "libc",
  "log",
  "rustix",
  "serde",
