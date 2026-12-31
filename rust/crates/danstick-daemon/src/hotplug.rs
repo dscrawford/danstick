@@ -1,9 +1,17 @@
 //! Noticing controllers arriving and leaving, cheaply.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+
+const INPUT: &str = "/dev/input";
 
 pub fn event_nodes() -> BTreeSet<String> {
-    let Ok(entries) = std::fs::read_dir("/dev/input") else {
+    event_nodes_in(Path::new(INPUT))
+}
+
+fn event_nodes_in(dir: &Path) -> BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return BTreeSet::new();
     };
     entries
@@ -11,6 +19,33 @@ pub fn event_nodes() -> BTreeSet<String> {
         .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
         .filter(|name| name.starts_with("event"))
         .collect()
+}
+
+/// [`event_nodes`] every tick: the set it was handed back when nothing came or went.
+pub fn event_nodes_since(last: &Arc<BTreeSet<String>>) -> Arc<BTreeSet<String>> {
+    event_nodes_in_since(Path::new(INPUT), last)
+}
+
+fn event_nodes_in_since(dir: &Path, last: &Arc<BTreeSet<String>>) -> Arc<BTreeSet<String>> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Arc::new(BTreeSet::new());
+    };
+    let mut known = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|name| name.starts_with("event")) else {
+            continue;
+        };
+        if !last.contains(name) {
+            return Arc::new(event_nodes_in(dir));
+        }
+        known += 1;
+    }
+    if known == last.len() {
+        Arc::clone(last)
+    } else {
+        Arc::new(event_nodes_in(dir))
+    }
 }
 
 /// How long a rescan keeps following up after the input nodes change.
@@ -33,6 +68,16 @@ impl<K: PartialEq> ScanGate<K> {
             self.last = clock;
             return true;
         }
+        self.due_unchanged(clock)
+    }
+
+    /// What discovery was last gated on, so a caller can compare without building it again.
+    pub fn seen(&self) -> Option<&K> {
+        self.seen.as_ref()
+    }
+
+    /// [`due`] for a key the caller found equal to [`seen`].
+    pub fn due_unchanged(&mut self, clock: f64) -> bool {
         if clock < self.settle_until && clock - self.last >= ATTACH_SCAN_SECONDS {
             self.last = clock;
             return true;
@@ -145,6 +190,51 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_listing_nothing_changed_in_is_the_same_set_handed_back() {
+        let dir = std::env::temp_dir().join(format!("danstick-listing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a directory");
+        for name in ["event0", "event7", "js0", "mice"] {
+            std::fs::write(dir.join(name), "").expect("a node");
+        }
+        let first = event_nodes_in_since(&dir, &Arc::new(BTreeSet::new()));
+        assert_eq!(*first, set(&["event0", "event7"]));
+        let again = event_nodes_in_since(&dir, &first);
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "an unchanged listing was rebuilt"
+        );
+        std::fs::write(dir.join("event9"), "").expect("a node");
+        let grown = event_nodes_in_since(&dir, &again);
+        assert_eq!(*grown, set(&["event0", "event7", "event9"]));
+        std::fs::remove_file(dir.join("event0")).expect("unplugged");
+        std::fs::remove_file(dir.join("event9")).expect("unplugged");
+        assert_eq!(*event_nodes_in_since(&dir, &grown), set(&["event7"]));
+        // One went and one came: the count is the same and the set is not.
+        std::fs::remove_file(dir.join("event7")).expect("unplugged");
+        std::fs::write(dir.join("event8"), "").expect("a node");
+        let swapped = event_nodes_in_since(&dir, &Arc::new(set(&["event7"])));
+        assert_eq!(*swapped, set(&["event8"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_found_unchanged_is_gated_as_the_same_key_handed_in() {
+        let (mut by_key, mut by_look) = (ScanGate::default(), ScanGate::default());
+        by_key.due(1, 0.0);
+        by_look.due(1, 0.0);
+        for tick in 1..200 {
+            let clock = tick as f64 * 0.02;
+            assert_eq!(by_look.seen(), Some(&1));
+            assert_eq!(
+                by_key.due(1, clock),
+                by_look.due_unchanged(clock),
+                "{clock}"
+            );
+        }
+    }
 
     fn set(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|s| (*s).to_owned()).collect()

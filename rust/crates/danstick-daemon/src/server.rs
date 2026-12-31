@@ -173,14 +173,16 @@ pub struct Server {
     last_pad_scan: f64,
 
     attached: Attached,
-    last_attach_nodes: Option<BTreeSet<String>>,
+    last_attach_nodes: Option<Arc<BTreeSet<String>>>,
+    /// `/dev/input` as this tick listed it.
+    tick_nodes: Arc<BTreeSet<String>>,
     /// What a client's bytes are read into, kept between reads.
     client_buffer: Vec<u8>,
     last_attach_scan: f64,
     last_triton_scan: f64,
     triton_live: BTreeSet<String>,
     triton_present: bool,
-    triton_checked_for: Option<BTreeSet<String>>,
+    triton_checked_for: Option<Arc<BTreeSet<String>>>,
     last_stale_check: f64,
     tick_failures: u64,
     /// The last tick's steps and what each took, for the slow-step log.
@@ -205,7 +207,7 @@ impl std::fmt::Debug for Server {
 }
 
 /// What the held nodes were worked out from.
-type HeldFor = (BTreeSet<String>, Vec<PathBuf>, Vec<PathBuf>, bool);
+type HeldFor = (Arc<BTreeSet<String>>, Vec<PathBuf>, Vec<PathBuf>, bool);
 
 /// One player's pad held back from its clone and heard as controls, by a menu.
 struct Focus {
@@ -454,6 +456,7 @@ impl Server {
             last_pad_scan: 0.0,
             attached: Attached::default(),
             last_attach_nodes: None,
+            tick_nodes: Arc::default(),
             client_buffer: Vec::new(),
             last_attach_scan: 0.0,
             last_triton_scan: 0.0,
@@ -2441,6 +2444,12 @@ impl Server {
     }
 
     fn refresh_seating(&mut self, scan: &mut Scan) {
+        self.tick_nodes = hotplug::event_nodes_since(&self.tick_nodes);
+        self.refresh_seating_listed(scan);
+    }
+
+    /// [`refresh_seating`] on the tick, which has just listed `/dev/input`.
+    fn refresh_seating_listed(&mut self, scan: &mut Scan) {
         if !self.seating.is_open() {
             return;
         }
@@ -2460,9 +2469,17 @@ impl Server {
             .collect();
         // Discovery opens devices; run it only when a non-danstick node appears or goes.
         let own = self.own_nodes();
-        let mut nodes = hotplug::event_nodes();
-        nodes.retain(|node| !own.contains(node));
-        let present: Vec<Pad> = if self.seating_gate.due(nodes, now()) || scan.scanned() {
+        let nodes = || self.tick_nodes.iter().filter(|node| !own.contains(*node));
+        let unchanged = self
+            .seating_gate
+            .seen()
+            .is_some_and(|seen| nodes().eq(seen.iter()));
+        let due = if unchanged {
+            self.seating_gate.due_unchanged(now())
+        } else {
+            self.seating_gate.due(nodes().cloned().collect(), now())
+        };
+        let present: Vec<Pad> = if due || scan.scanned() {
             let found = scan.seatable();
             self.tick_laps.lap("seating_discover");
             // A failed enumeration is not everybody unplugging; acting on it would drop holds.
@@ -2921,7 +2938,7 @@ impl Server {
         self.step_done("republisher");
         self.republish_if_stale();
         self.step_done("stale");
-        self.refresh_seating(&mut scan);
+        self.refresh_seating_listed(&mut scan);
         self.step_done("refresh_seating");
         self.tick_seating();
         self.step_done("seating");
@@ -4209,10 +4226,17 @@ impl Server {
     }
 
     fn poll_controller_changes(&mut self, scan: &mut Scan) {
-        let event_nodes = hotplug::event_nodes();
+        let event_nodes = hotplug::event_nodes_since(&self.tick_nodes);
+        self.tick_nodes = Arc::clone(&event_nodes);
         self.lap("attach_nodes");
-        let mut nodes = event_nodes.clone();
-        nodes.extend(self.triton_live_slots(&event_nodes));
+        let live = self.triton_live_slots(&event_nodes);
+        let nodes = if live.is_empty() {
+            event_nodes
+        } else {
+            let mut nodes = (*event_nodes).clone();
+            nodes.extend(live);
+            Arc::new(nodes)
+        };
         self.lap("triton");
         if Some(&nodes) == self.last_attach_nodes.as_ref() {
             return;
@@ -4265,9 +4289,9 @@ impl Server {
         self.lap("arrivals");
     }
 
-    fn triton_live_slots(&mut self, event_nodes: &BTreeSet<String>) -> BTreeSet<String> {
+    fn triton_live_slots(&mut self, event_nodes: &Arc<BTreeSet<String>>) -> BTreeSet<String> {
         if self.triton_checked_for.as_ref() != Some(event_nodes) {
-            self.triton_checked_for = Some(event_nodes.clone());
+            self.triton_checked_for = Some(Arc::clone(event_nodes));
             self.triton_present = !triton::slots(false).is_empty();
             if !self.triton_present {
                 self.triton_live.clear();
@@ -4293,7 +4317,7 @@ impl Server {
         let nodes = self
             .last_attach_nodes
             .clone()
-            .unwrap_or_else(hotplug::event_nodes);
+            .unwrap_or_else(|| Arc::new(hotplug::event_nodes()));
         // A twin goes with its seat, or with its device: a node number is reused.
         let moved = self.held_for.as_ref().map(|held| &held.0) != Some(&nodes);
         let slots = &self.slots_assigned;
