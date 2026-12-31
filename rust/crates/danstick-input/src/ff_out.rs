@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -75,10 +75,15 @@ struct Shared {
     batches: AtomicU64,
 }
 
+/// How long letting go of a pad waits on its last stop and erases.
+const LET_GO: Duration = Duration::from_millis(100);
+
 /// A thread that gives a pad the newest of what a game asked of its clone.
 pub struct Writer {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    /// Disconnected when the thread ends.
+    ended: mpsc::Receiver<()>,
 }
 
 impl Writer {
@@ -91,15 +96,20 @@ impl Writer {
         let shared: Arc<Shared> = Arc::default();
         let theirs = Arc::clone(&shared);
         let label = name.to_owned();
+        let (ending, ended) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name(format!("pad ff {name}"))
-            .spawn(move || match open() {
-                Ok(motors) => run(&theirs, motors, gap, &label),
-                Err(error) => log::debug!("{label}: no force feedback writer: {error}"),
+            .spawn(move || {
+                let _ending = ending;
+                match open() {
+                    Ok(motors) => run(&theirs, motors, gap, &label),
+                    Err(error) => log::debug!("{label}: no force feedback writer: {error}"),
+                }
             })?;
         Ok(Writer {
             shared,
             thread: Some(thread),
+            ended,
         })
     }
 
@@ -292,7 +302,8 @@ fn apply<M: Motors>(
 }
 
 impl Drop for Writer {
-    /// Applies what is still waiting (a stop reaches the pad), then lets every effect go.
+    /// Has what is still waiting applied (a stop reaches the pad) and every effect let go,
+    /// waiting at most `LET_GO`: a pad that stopped answering never holds up its caller.
     fn drop(&mut self) {
         self.shared
             .mailbox
@@ -300,8 +311,16 @@ impl Drop for Writer {
             .unwrap_or_else(|e| e.into_inner())
             .closed = true;
         self.shared.ready.notify_one();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        match self.ended.recv_timeout(LET_GO) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                log::warn!("a pad's force feedback is still being written; left to finish alone");
+            }
+            _ => {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -315,7 +334,6 @@ impl std::fmt::Debug for Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
     use std::time::Instant;
 
     #[derive(Debug, PartialEq, Clone, Copy)]
@@ -546,6 +564,16 @@ mod tests {
             all(&seen),
             [Did::Set(0x60, 0x8000), Did::Made(5), Did::Erased(5)]
         );
+    }
+
+    #[test]
+    fn a_pad_that_stopped_answering_never_holds_up_letting_it_go() {
+        let (writer, _seen) = pad(5000, 16);
+        writer.play(0, rumble(1), 1);
+        std::thread::sleep(Duration::from_millis(20));
+        let start = Instant::now();
+        drop(writer);
+        assert!(start.elapsed() < LET_GO * 2, "waited {:?}", start.elapsed());
     }
 
     #[test]

@@ -1589,7 +1589,7 @@ fn sit_down(found: &pad::Pad, seat: clone::Reserved) -> republish::Republisher {
 
 #[test]
 fn an_effect_given_to_an_empty_seat_plays_on_the_pad_that_takes_it() {
-    needs_uinput!(300); // ~62 s on CI
+    needs_uinput!();
     let mut seat = clone::reserve(1, clone::Identity::XBOX360).expect("a seat can be published");
     let (game, mut effects) = upload_to_an_empty_seat(&mut seat, vec![rumble(0xA000, 0x2000, 300)]);
     assert_eq!(seat.effect_count(), 1, "the seat let the effect go");
@@ -1606,7 +1606,9 @@ fn an_effect_given_to_an_empty_seat_plays_on_the_pad_that_takes_it() {
         let mut effect = effect;
         effect.play(1).expect("play");
         std::thread::sleep(Duration::from_millis(50));
-        (game, effect)
+        // Let go while the clone is answered: unanswered, each erase waits out uinput's 30 s.
+        drop(effect);
+        drop(game);
     });
     let Asked::Upload {
         id,
@@ -1625,14 +1627,14 @@ fn an_effect_given_to_an_empty_seat_plays_on_the_pad_that_takes_it() {
             count: 1
         }
     );
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     republisher.close();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[test]
 fn a_pad_with_fewer_slots_than_its_seat_still_plays_each_effect() {
-    needs_uinput!(300); // ~183 s on CI
-                        // The seat advertises xpad's 16; this pad holds one.
+    needs_uinput!();
+    // The seat advertises xpad's 16; this pad holds one.
     let mut seat = clone::reserve(1, clone::Identity::XBOX360).expect("a seat can be published");
     let (game, effects) = upload_to_an_empty_seat(
         &mut seat,
@@ -1655,13 +1657,14 @@ fn a_pad_with_fewer_slots_than_its_seat_still_plays_each_effect() {
         next_asked(&asked),
         Asked::Upload { strong: 0x3333, .. }
     ));
-    let _kept = while_republishing(&mut republisher, move || {
+    while_republishing(&mut republisher, move || {
         let mut effects = effects;
         for effect in effects.iter_mut().take(2) {
             effect.play(1).expect("play");
             std::thread::sleep(Duration::from_millis(50));
         }
-        (game, effects)
+        drop(effects);
+        drop(game);
     });
     let mut played = Vec::new();
     let mut last_upload = 0;
@@ -1677,8 +1680,8 @@ fn a_pad_with_fewer_slots_than_its_seat_still_plays_each_effect() {
         vec![0x1111, 0x2222],
         "each play took the pad's one slot in turn"
     );
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     republisher.close();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[test]
