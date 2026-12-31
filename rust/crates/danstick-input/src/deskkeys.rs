@@ -107,9 +107,11 @@ impl Keyboards {
                 continue;
             }
             // ID_INPUT_KEYBOARD is narrower but wrong: a Bluetooth keyboard here has only KEY.
-            let keyish = device
-                .property_value("ID_INPUT_KEY")
-                .is_some_and(|value| value.to_string_lossy() == "1");
+            // With no udev database (a container) there is no ID_INPUT at all; the sysfs probe decides.
+            let keyish = match device.property_value("ID_INPUT_KEY") {
+                Some(value) => value.to_string_lossy() == "1",
+                None => device.property_value("ID_INPUT").is_none(),
+            };
             if !keyish {
                 continue;
             }
