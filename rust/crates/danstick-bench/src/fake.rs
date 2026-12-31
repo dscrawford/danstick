@@ -1,6 +1,5 @@
-//! The hot paths in process: a pty per pad, a pipe per clone, and `Republisher::forward` mirrored.
+//! The hot paths in process: the real `Republisher` between a pty per pad and a sink per clone.
 
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::os::fd::{AsFd, OwnedFd};
@@ -9,17 +8,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use danstick_core::calibration::Declared;
 use danstick_core::dsu::{self, Kind};
-use danstick_core::dsupad;
 use danstick_core::rumble::Rumble;
-use danstick_core::tuning::{Debouncer, Tuning};
+use danstick_core::tuning::Tuning;
 use danstick_core::xbox;
 use danstick_daemon::dsu::Motion as Server;
-use danstick_input::clone::{event_age, forwarded, Source};
+use danstick_input::clone::{self, Sink, Source};
+use danstick_input::output::RECORD_BYTES;
 use danstick_input::reactor::{Reactor, Watched};
-use danstick_input::triton;
-use evdev::{EventType, InputEvent};
+use danstick_input::{triton, IdentityMode, Pad, Republisher, VirtualPad};
 
 use crate::alloc;
 use crate::common::{
@@ -31,7 +28,6 @@ const REPORT_BYTES: usize = 64;
 const REPORT_STATE: u8 = 0x42;
 const RUMBLE_REPORT_BYTES: usize = 10;
 const RUMBLE_REPORT: u8 = 0x80;
-pub const EVENT_BYTES: usize = 24;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 const ABS_X: u16 = 0;
@@ -96,22 +92,6 @@ impl Puck {
     }
 }
 
-/// One pad as the loop holds it: what a `VirtualPad` holds, with a pipe for the clone.
-struct Seat {
-    player: u32,
-    source: Source,
-    tuning: Tuning,
-    declared: BTreeMap<u16, Declared>,
-    debouncer: Debouncer,
-    tracker: dsupad::Tracker,
-    translator: Option<xbox::Translator>,
-    sink: OwnedFd,
-    /// The game's rumble commands, standing in for the clone's own descriptor.
-    ff: OwnedFd,
-    dropped: u64,
-    unexpected: u64,
-}
-
 #[derive(Debug, Default)]
 pub struct Counters {
     pub reports: AtomicU64,
@@ -137,50 +117,41 @@ pub fn snapshot(counters: &Counters) -> Snapshot {
     }
 }
 
-fn seat(player: u32, puck: &Puck, xbox_layout: bool) -> std::io::Result<(Seat, OwnedFd, OwnedFd)> {
+/// A seat as the daemon holds it, with a sink where its uinput device would be: the pad, the
+/// end a game reads the clone at, and the end it sends rumble to.
+fn seat(player: u32, puck: &Puck, xbox_layout: bool) -> std::io::Result<(VirtualPad, File, File)> {
     use rustix::pipe::{fcntl_setpipe_size, pipe_with, PipeFlags};
     let source = Source::Triton(Box::new(triton::Source::open(&puck.path)?));
     let flags = PipeFlags::NONBLOCK | PipeFlags::CLOEXEC;
-    let (clone_read, sink) = pipe_with(flags)?;
+    let (clone_read, events) = pipe_with(flags)?;
     // Room for a 200 ms stall at 8 kHz, so a stalled reader loses nothing in the fake itself.
-    let _ = fcntl_setpipe_size(&sink, 1 << 20);
-    let (ff, game) = pipe_with(flags)?;
-    let declared = source.declared_axes();
-    let tracker = dsupad::Tracker::new(
-        declared
-            .iter()
-            .map(|(code, axis)| {
-                let range = dsupad::Range::declared(axis.minimum, axis.maximum, axis.value);
-                (*code, range)
-            })
-            .collect(),
-    )
-    .with_faces(source.faces());
-    let translator = xbox_layout.then(|| {
-        let (keys, _) = source.capabilities();
-        xbox::Translator::new(
-            &keys,
-            &source.axis_spans(),
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            source.faces(),
-        )
-    });
-    let tuning = Tuning::default();
-    let seat = Seat {
-        player,
-        source,
-        debouncer: Debouncer::new(tuning.debounce_ms),
-        tuning,
-        declared,
-        tracker,
-        translator,
-        sink,
-        ff,
-        dropped: 0,
-        unexpected: 0,
+    let _ = fcntl_setpipe_size(&events, 1 << 20);
+    let (requests, game) = pipe_with(flags)?;
+    let pad = Pad {
+        path: puck.path.clone(),
+        name: "bench Puck".to_owned(),
+        phys: String::new(),
+        uniq: String::new(),
+        vid: 0x28de,
+        pid: 0x1304,
+        syspath: PathBuf::new(),
+        visible: true,
+        motion: None,
     };
-    Ok((seat, clone_read, game))
+    let mode = if xbox_layout {
+        IdentityMode::Xbox360Numbered
+    } else {
+        IdentityMode::Danstick
+    };
+    let vpad = clone::create_on_sink(
+        &pad,
+        player,
+        mode,
+        Tuning::default(),
+        source,
+        Sink::new(events, requests),
+    );
+    Ok((vpad, File::from(clone_read), File::from(game)))
 }
 
 /// The key a clone shows for each tapped button, `None` where the layout has no place for it.
@@ -202,199 +173,20 @@ pub fn clone_keys(translator: Option<&xbox::Translator>, codes: &[u16]) -> Vec<O
         .collect()
 }
 
-/// `VirtualPad::shape` without a calibration: tuning for an axis, debounce for a key.
-fn shape(seat: &mut Seat, event: InputEvent, now_ms: u64) -> Option<InputEvent> {
-    let code = event.code();
-    let value = match event.event_type() {
-        EventType::ABSOLUTE => {
-            seat.tuning
-                .shape_axis(code, event.value(), seat.declared.get(&code))?
-        }
-        EventType::KEY => {
-            if seat.tuning.ignores_button(code) {
-                return None;
-            }
-            seat.debouncer.key(code, event.value(), now_ms)?
-        }
-        _ => return Some(event),
-    };
-    Some(InputEvent::new(event.event_type().0, code, value))
-}
-
-/// `VirtualPad::outgoing`, allocation for allocation.
-fn outgoing(seat: &mut Seat, event: InputEvent) -> Vec<InputEvent> {
-    let Some(translator) = seat.translator.as_mut() else {
-        return vec![event];
-    };
-    translator
-        .translate(event.event_type().0, event.code(), event.value())
-        .into_iter()
-        .map(|out| InputEvent::new(out.kind, out.code, out.value))
-        .collect()
-}
-
-/// Write one frame to the fake clone, stamped now as uinput would stamp it.
-fn emit(sink: &OwnedFd, frame: &[InputEvent], bytes: &mut Vec<u8>) -> std::io::Result<()> {
-    bytes.clear();
-    let stamp = now_ns().to_le_bytes();
-    for event in frame {
-        bytes.extend_from_slice(&stamp);
-        bytes.extend_from_slice(&[0u8; 8]);
-        bytes.extend_from_slice(&event.event_type().0.to_le_bytes());
-        bytes.extend_from_slice(&event.code().to_le_bytes());
-        bytes.extend_from_slice(&event.value().to_le_bytes());
-    }
-    let mut written = 0;
-    while written < bytes.len() {
-        match rustix::io::write(sink, &bytes[written..]) {
-            Ok(count) => written += count,
-            Err(rustix::io::Errno::AGAIN) if written == 0 => {
-                return Err(std::io::ErrorKind::WouldBlock.into())
-            }
-            // A frame half in the pipe is finished, or its reader would lose its place.
-            Err(rustix::io::Errno::AGAIN) => std::thread::yield_now(),
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
-}
-
-/// What the generator never sends: a sign the pty handed over a report out of step.
-fn is_unexpected(event: &InputEvent) -> bool {
-    match event.event_type() {
-        EventType::KEY => {
-            event.value() == 1 && !BUTTONS.iter().any(|(_, code)| *code == event.code())
-        }
-        EventType::ABSOLUTE => matches!(event.code(), 2 | 5 | 0x10 | 0x11) && event.value() != 0,
-        _ => false,
-    }
-}
-
-/// The body of `Republisher::forward`, writing to the seat's pipe.
-fn forward(
-    seat: &mut Seat,
-    pending: &mut Vec<InputEvent>,
-    frame: &mut Vec<InputEvent>,
-    bytes: &mut Vec<u8>,
-    started: Instant,
-    counters: &Counters,
-) {
-    let before = pending.len();
-    if seat.source.fetch_events(pending).is_err() {
-        return;
-    }
-    let read = &pending[before..];
-    counters
-        .events
-        .fetch_add(read.len() as u64, Ordering::Relaxed);
-    seat.unexpected += read.iter().filter(|event| is_unexpected(event)).count() as u64;
-    let is_press = |event: &&InputEvent| {
-        danstick_core::assign::is_press(event.event_type().0, event.code(), event.value())
-    };
-    std::hint::black_box(read.iter().find(is_press).map(event_age));
-
-    frame.clear();
-    let now_ms = started.elapsed().as_millis() as u64;
-    let complete = pending
-        .iter()
-        .rposition(|event| event.event_type() == EventType::SYNCHRONIZATION)
-        .map(|at| at + 1)
-        .unwrap_or(0);
-    for event in pending.drain(..complete) {
-        if !forwarded(event.event_type()) {
-            continue;
-        }
-        if event.event_type() == EventType::SYNCHRONIZATION {
-            if frame.is_empty() {
-                continue;
-            }
-            frame.push(event);
-            match emit(&seat.sink, frame, bytes) {
-                Ok(()) => {
-                    counters.frames.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(_) => seat.dropped += 1,
-            }
-            frame.clear();
-            continue;
-        }
-        let Some(shaped) = shape(seat, event, now_ms) else {
-            continue;
-        };
-        seat.tracker
-            .apply(shaped.event_type().0, shaped.code(), shaped.value());
-        frame.extend(outgoing(seat, shaped));
-    }
-    if let Some(sample) = seat.source.motion() {
-        seat.tracker.set_motion(sample);
-    }
-}
-
-/// `Republisher::feedback` for a source danstick drives: each command is an upload and a play.
-fn feedback(seat: &mut Seat, started: Instant) {
-    let mut buffer = [0u8; 4 * 64];
-    let Ok(size) = rustix::io::read(&seat.ff, &mut buffer) else {
-        return;
-    };
-    let commands: Vec<(u16, u16)> = buffer[..size]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| {
-            (
-                u16::from_le_bytes([c[0], c[1]]),
-                u16::from_le_bytes([c[2], c[3]]),
-            )
-        })
-        .collect();
-    let now_ms = started.elapsed().as_millis() as u64;
-    for (strong, weak) in commands {
-        if let Some(driven) = seat.source.driven_rumble() {
-            let rumble = Rumble {
-                strong,
-                weak,
-                length_ms: 0,
-                delay_ms: 0,
-            };
-            driven.upload(1, rumble);
-            driven.play(1, 1, now_ms);
-        }
-        let _ = seat.source.send_rumble(now_ms);
-    }
-}
-
-/// `Server::publish_motion`: every seat's picture, to whoever subscribed.
-fn publish_motion(seats: &[Seat], server: &mut Server) {
-    if !server.has_clients() {
-        return;
-    }
-    let mut ports = Vec::new();
-    let mut pads = Vec::new();
-    for seat in seats {
-        let has_motion = seat.source.motion().is_some();
-        ports.push(danstick_daemon::dsu::port_for(seat.player, has_motion));
-        pads.push(*seat.tracker.pad());
-    }
-    server.publish(&ports, &pads);
-}
-
 /// `Server::run` with only what a seated, playing daemon does on each wake.
 fn serve(
-    mut seats: Vec<Seat>,
+    pads: Vec<VirtualPad>,
     mut server: Server,
     counters: Arc<Counters>,
     stop: Arc<AtomicBool>,
-) -> std::io::Result<Vec<Seat>> {
+) -> std::io::Result<Vec<VirtualPad>> {
     let mut reactor = Reactor::new(danstick_daemon::TICK)?;
-    for (index, seat) in seats.iter().enumerate() {
-        reactor.watch(seat.source.as_fd(), Watched::Source(index))?;
-        reactor.watch(seat.ff.as_fd(), Watched::Clone(index))?;
+    for (index, vpad) in pads.iter().enumerate() {
+        reactor.watch(vpad.source.as_fd(), Watched::Source(index))?;
+        reactor.watch(vpad.clone.as_fd(), Watched::Clone(index))?;
     }
     reactor.watch(server.as_fd(), Watched::Dsu)?;
-    let started = Instant::now();
-    let mut pending: Vec<InputEvent> = Vec::with_capacity(64);
-    let mut frame: Vec<InputEvent> = Vec::with_capacity(64);
-    let mut bytes: Vec<u8> = Vec::with_capacity(64 * EVENT_BYTES);
+    let mut republisher = Republisher::new(pads);
     while !stop.load(Ordering::Relaxed) {
         let ready = match reactor.wait() {
             Ok(ready) => ready,
@@ -408,50 +200,30 @@ fn serve(
             std::hint::black_box(Instant::now());
             match what {
                 Watched::Source(index) => {
-                    if let Some(seat) = seats.get_mut(index) {
-                        forward(
-                            seat,
-                            &mut pending,
-                            &mut frame,
-                            &mut bytes,
-                            started,
-                            &counters,
-                        );
-                    }
-                    publish_motion(&seats, &mut server);
+                    let pumped = republisher.forward(index);
+                    counters
+                        .events
+                        .fetch_add(pumped.events as u64, Ordering::Relaxed);
+                    counters
+                        .frames
+                        .fetch_add(pumped.frames as u64, Ordering::Relaxed);
+                    server.publish_seated(&republisher.pads);
                 }
-                Watched::Clone(index) => {
-                    if let Some(seat) = seats.get_mut(index) {
-                        feedback(seat, started);
-                    }
-                }
+                Watched::Clone(index) => republisher.feedback(index),
                 Watched::Dsu => {
-                    let ports: Vec<dsu::Port> = seats
-                        .iter()
-                        .map(|seat| {
-                            danstick_daemon::dsu::port_for(
-                                seat.player,
-                                seat.source.motion().is_some(),
-                            )
-                        })
-                        .collect();
-                    server.serve(&ports);
-                    publish_motion(&seats, &mut server);
+                    server.serve(&danstick_daemon::dsu::ports_of(&republisher.pads));
+                    server.publish_seated(&republisher.pads);
                 }
                 Watched::Tick => {
                     reactor.take_tick();
-                    let now_ms = started.elapsed().as_millis() as u64;
-                    for seat in &mut seats {
-                        // No debounce is configured, so nothing is ever due; the call is the cost.
-                        std::hint::black_box(seat.debouncer.due(now_ms));
-                        let _ = seat.source.send_rumble(now_ms);
-                    }
+                    republisher.flush_debounce();
+                    republisher.tick_rumble();
                 }
                 _ => {}
             }
         }
     }
-    Ok(seats)
+    Ok(republisher.pads)
 }
 
 /// What the generator keeps for one pad.
@@ -615,7 +387,7 @@ fn generate(
 
 /// The game: a new rumble level for every pad at the game's rate.
 fn rumble(
-    games: Vec<OwnedFd>,
+    games: Vec<File>,
     hz: u32,
     stop: Arc<AtomicBool>,
     last_levels: Arc<Vec<AtomicU64>>,
@@ -628,11 +400,17 @@ fn rumble(
         sleep_until(start + tick * period_ns);
         tick += 1;
         let level = (tick as u16).wrapping_mul(211) | 1;
-        let mut command = [0u8; 4];
-        command[..2].copy_from_slice(&level.to_le_bytes());
-        command[2..].copy_from_slice(&level.to_le_bytes());
+        let rumble = Rumble {
+            strong: level,
+            weak: level,
+            length_ms: 0,
+            delay_ms: 0,
+        };
+        // As a game through SDL: the effect uploaded again at its new level, then played.
+        let upload = Sink::upload(tick as i32, 1, rumble);
+        let play = Sink::play(1, 1);
         for (game, last) in games.iter().zip(last_levels.iter()) {
-            if rustix::io::write(game, &command).is_ok() {
+            if rustix::io::write(game, &upload).is_ok() && rustix::io::write(game, &play).is_ok() {
                 last.store(u64::from(level), Ordering::Relaxed);
             }
         }
@@ -687,9 +465,20 @@ fn motors(pucks: Arc<Vec<Puck>>, stop: Arc<AtomicBool>) -> Vec<Rumbled> {
     }
 }
 
+/// What the generator never causes on a clone: a sign the pty handed over a report out of step.
+fn is_unexpected(keys: &[u16], kind: u16, code: u16, value: i32) -> bool {
+    match kind {
+        EV_KEY => value == 1 && !keys.contains(&code),
+        EV_ABS => matches!(code, 2 | 5 | 0x10 | 0x11) && value != 0,
+        _ => false,
+    }
+}
+
 /// What the consumer thread heard.
 struct Heard {
     seen: Vec<Vec<Seen>>,
+    /// Per clone, events the generator never causes: the pty handed over a report out of step.
+    unexpected: Vec<u64>,
     position_updates: Vec<u64>,
     last_position: Vec<Option<i32>>,
     motion: [Motion; dsu::MAX_SLOTS],
@@ -740,7 +529,8 @@ fn hear_motion(packet: &[u8], motion: &mut [Motion; dsu::MAX_SLOTS]) {
 
 /// Whoever reads the clones and the motion server: a game, behaving as the point says.
 fn consume(
-    clones: Vec<OwnedFd>,
+    clones: Vec<File>,
+    keys: Vec<u16>,
     motion_client: Option<(UdpSocket, SocketAddr)>,
     point: Point,
     config: Config,
@@ -751,6 +541,7 @@ fn consume(
     alloc::mark_harness();
     let mut heard = Heard {
         seen: clones.iter().map(|_| Vec::with_capacity(4096)).collect(),
+        unexpected: vec![0; clones.len()],
         position_updates: vec![0; clones.len()],
         last_position: vec![None; clones.len()],
         motion: [Motion::default(); dsu::MAX_SLOTS],
@@ -761,7 +552,7 @@ fn consume(
         tv_sec: 0,
         tv_nsec: 20_000_000,
     };
-    let mut buffer = [0u8; EVENT_BYTES * 170];
+    let mut buffer = [0u8; RECORD_BYTES * 170];
     loop {
         let stopping = stop.load(Ordering::Relaxed);
         let now = now_ns();
@@ -796,17 +587,23 @@ fn consume(
                 }
                 any = true;
                 let read_ns = now_ns();
-                for event in buffer[..size].as_chunks::<EVENT_BYTES>().0 {
-                    let mut stamp = [0u8; 8];
-                    stamp.copy_from_slice(&event[..8]);
-                    let kind = u16::from_le_bytes([event[16], event[17]]);
-                    let code = u16::from_le_bytes([event[18], event[19]]);
-                    let value = i32::from_le_bytes([event[20], event[21], event[22], event[23]]);
+                for event in buffer[..size].as_chunks::<RECORD_BYTES>().0 {
+                    let i64_at = |at: usize| {
+                        let mut bytes = [0u8; 8];
+                        bytes.copy_from_slice(&event[at..at + 8]);
+                        i64::from_ne_bytes(bytes)
+                    };
+                    // An input_event's own stamp: wall-clock seconds and microseconds.
+                    let stamp_ns = i64_at(0) as u64 * 1_000_000_000 + i64_at(8) as u64 * 1_000;
+                    let kind = u16::from_ne_bytes([event[16], event[17]]);
+                    let code = u16::from_ne_bytes([event[18], event[19]]);
+                    let value = i32::from_ne_bytes([event[20], event[21], event[22], event[23]]);
+                    heard.unexpected[index] += u64::from(is_unexpected(&keys, kind, code, value));
                     match kind {
                         EV_KEY => heard.seen[index].push(Seen {
                             code,
                             value,
-                            stamp_ns: u64::from_le_bytes(stamp),
+                            stamp_ns,
                             read_ns,
                         }),
                         EV_ABS => {
@@ -895,8 +692,9 @@ pub fn run(point: Point, config: &Config) -> std::io::Result<Run> {
     let consumer = {
         let (config, stop) = (config.clone(), Arc::clone(&stop_readers));
         let measuring = Arc::clone(&measuring);
+        let keys = keys.iter().map(|(_, code)| *code).collect();
         spawn("bench game", move || {
-            consume(clones, motion_client, point, config, stop, measuring)
+            consume(clones, keys, motion_client, point, config, stop, measuring)
         })?
     };
     let motors_thread = if point.streams.rumble() {
@@ -956,7 +754,7 @@ pub fn run(point: Point, config: &Config) -> std::io::Result<Run> {
 
     for (index, run) in runs.iter_mut().enumerate() {
         run.clone_dropped = seats[index].dropped;
-        run.unexpected_events = seats[index].unexpected;
+        run.unexpected_events = heard.unexpected[index];
         run.position_updates = heard.position_updates[index];
         run.last_position = heard.last_position[index];
         if let Some(motion) = run.motion.as_mut() {

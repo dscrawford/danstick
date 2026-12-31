@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 danstick-core = { path = "../danstick-core" }
-danstick-input = { path = "../danstick-input" }
+danstick-input = { path = "../danstick-input", features = ["bench"] }
 danstick-daemon = { path = "../danstick-daemon" }
 evdev = "0.13"
 rustix = { version = "1", features = ["event", "fs", "pipe", "pty", "termios", "time", "std"] }

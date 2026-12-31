@@ -37,7 +37,11 @@ danstick-bench [--tier fast|full] [--mode fake|uinput] [options]
   --md PATH               write the table there when the sweep ends
   --table PATH            only turn an existing JSONL file into the table
 
-Every option is also read from DANSTICK_BENCH_<NAME>, e.g. DANSTICK_BENCH_PADS=1,4.";
+Every option is also read from DANSTICK_BENCH_<NAME>, e.g. DANSTICK_BENCH_PADS=1,4.
+
+The syscall columns count read- and write-family calls and epoll_wait only. For every call
+(sendto, recvfrom, ioctl, futex) run one point under `strace -f -ff -qq -o DIR/t` and count the
+files of the threads named `bench loop` and `pad out`; latency under strace means nothing.";
 
 /// An option's value: the command line's, else the environment's.
 fn option(args: &[String], name: &str) -> Option<String> {
