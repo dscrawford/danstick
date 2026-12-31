@@ -21,12 +21,41 @@ fn uinput_available() -> bool {
         .is_ok()
 }
 
+/// Abort the run, naming the test (libtest's name for its thread), if it outlives `budget`.
+fn watchdog(budget: Duration) {
+    use std::io::Write;
+    use std::sync::mpsc;
+    thread_local!(static ARMED: std::cell::RefCell<Option<mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) });
+    let name = std::thread::current()
+        .name()
+        .unwrap_or("a journey")
+        .to_owned();
+    let (armed, disarmed) = mpsc::channel();
+    std::thread::spawn(move || {
+        if disarmed.recv_timeout(budget) == Err(mpsc::RecvTimeoutError::Timeout) {
+            // Not eprintln!: that is captured with the test, and lost with the abort.
+            let _ = writeln!(
+                std::io::stderr(),
+                "HUNG: {name} ran past {}s; aborting the run",
+                budget.as_secs()
+            );
+            std::process::abort();
+        }
+    });
+    ARMED.with(|slot| *slot.borrow_mut() = Some(armed));
+}
+
+/// Skips the test without uinput; arms a watchdog of 60 s, or of `$budget` seconds.
 macro_rules! needs_uinput {
     () => {
+        needs_uinput!(60)
+    };
+    ($budget:expr) => {
         if !uinput_available() {
             eprintln!("skipping: /dev/uinput is not writable");
             return;
         }
+        watchdog(Duration::from_secs($budget));
     };
 }
 
@@ -1161,6 +1190,41 @@ fn spawn_rumbling_source(
     std::sync::mpsc::Receiver<Asked>,
     std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
+    let (found, asked, stop, _source) = spawn_slow_rumbling_source(max_effects, Duration::ZERO);
+    (found, asked, stop)
+}
+
+/// As [`spawn_rumbling_source`], with a driver that takes `slow` over every upload,
+/// and a second handle on the pad to press its buttons with.
+/// Presses on the pad's uinput side, as its driver makes them. On its evdev node they
+/// would wait on that node's lock, held by a slow upload: a stall no real pad sees.
+struct Presser(std::fs::File);
+
+impl Presser {
+    fn send_events(&mut self, events: &[InputEvent]) -> std::io::Result<()> {
+        use std::io::Write;
+        // A 64-bit input_event: a timeval uinput ignores, then type, code, value.
+        assert_eq!(std::mem::size_of::<InputEvent>(), 24);
+        let mut bytes = Vec::with_capacity(24 * events.len());
+        for event in events {
+            bytes.extend_from_slice(&[0; 16]);
+            bytes.extend_from_slice(&event.event_type().0.to_ne_bytes());
+            bytes.extend_from_slice(&event.code().to_ne_bytes());
+            bytes.extend_from_slice(&event.value().to_ne_bytes());
+        }
+        self.0.write_all(&bytes)
+    }
+}
+
+fn spawn_slow_rumbling_source(
+    max_effects: u32,
+    slow: Duration,
+) -> (
+    pad::Pad,
+    std::sync::mpsc::Receiver<Asked>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    Presser,
+) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let mut keys = AttributeSet::<KeyCode>::new();
     for key in [
@@ -1193,6 +1257,12 @@ fn spawn_rumbling_source(
     std::thread::sleep(Duration::from_millis(500));
     let found = find(&mut device).expect("discover the rumbling pad");
     clone::nonblocking(&device).expect("non-blocking");
+    let presser = Presser(
+        std::os::fd::AsFd::as_fd(&device)
+            .try_clone_to_owned()
+            .expect("a second handle on the pad's uinput")
+            .into(),
+    );
     let (tell, asked) = std::sync::mpsc::channel();
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let stopping = stop.clone();
@@ -1224,6 +1294,7 @@ fn spawn_rumbling_source(
                             id = next_id;
                             next_id += 1;
                         }
+                        std::thread::sleep(slow);
                         let _ = tell.send(Asked::Upload {
                             id,
                             strong,
@@ -1247,7 +1318,16 @@ fn spawn_rumbling_source(
             }
         }
     });
-    (found, asked, stop)
+    (found, asked, stop, presser)
+}
+
+/// Wait for the pad's writer to catch up: effects reach the pad off the read loop (danstick#64).
+fn effect_counts_become(republisher: &republish::Republisher, wanted: (usize, usize)) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while republisher.pads[0].effect_counts() != wanted && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(republisher.pads[0].effect_counts(), wanted);
 }
 
 fn rumble(strong: u16, weak: u16, length: u16) -> evdev::FFEffectData {
@@ -1370,7 +1450,7 @@ fn rumble_reaches_the_source(mode: clone::IdentityMode) {
         },
         "{mode:?}: updated in place, on the same effect"
     );
-    assert_eq!(republisher.pads[0].effect_counts(), (1, 1));
+    effect_counts_become(&republisher, (1, 1));
 
     while_republishing(&mut republisher, move || {
         drop(effect);
@@ -1389,7 +1469,7 @@ fn rumble_reaches_the_source(mode: clone::IdentityMode) {
         }
     }
     assert!(erased, "{mode:?}: the source still holds the effect");
-    assert_eq!(republisher.pads[0].effect_counts(), (0, 0));
+    effect_counts_become(&republisher, (0, 0));
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     republisher.close();
 }
@@ -1526,7 +1606,9 @@ fn an_effect_given_to_an_empty_seat_plays_on_the_pad_that_takes_it() {
         let mut effect = effect;
         effect.play(1).expect("play");
         std::thread::sleep(Duration::from_millis(50));
-        (game, effect)
+        // Let go while the clone is answered: unanswered, each erase waits out uinput's 30 s.
+        drop(effect);
+        drop(game);
     });
     let Asked::Upload {
         id,
@@ -1545,8 +1627,8 @@ fn an_effect_given_to_an_empty_seat_plays_on_the_pad_that_takes_it() {
             count: 1
         }
     );
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     republisher.close();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[test]
@@ -1575,13 +1657,14 @@ fn a_pad_with_fewer_slots_than_its_seat_still_plays_each_effect() {
         next_asked(&asked),
         Asked::Upload { strong: 0x3333, .. }
     ));
-    let _kept = while_republishing(&mut republisher, move || {
+    while_republishing(&mut republisher, move || {
         let mut effects = effects;
         for effect in effects.iter_mut().take(2) {
             effect.play(1).expect("play");
             std::thread::sleep(Duration::from_millis(50));
         }
-        (game, effects)
+        drop(effects);
+        drop(game);
     });
     let mut played = Vec::new();
     let mut last_upload = 0;
@@ -1597,8 +1680,8 @@ fn a_pad_with_fewer_slots_than_its_seat_still_plays_each_effect() {
         vec![0x1111, 0x2222],
         "each play took the pad's one slot in turn"
     );
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     republisher.close();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[test]
@@ -1670,4 +1753,352 @@ fn a_seat_with_rumble_off_keeps_the_games_effects_and_plays_none() {
     });
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     republisher.close();
+}
+
+// -- floods (danstick#64) -------------------------------------------------
+
+fn percentile_ms(sorted: &[f64], fraction: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    sorted[((sorted.len() - 1) as f64 * fraction).round() as usize]
+}
+
+/// One step of a small generator: the same "random" taps and jitter every run.
+fn lcg(seed: &mut u32) -> u32 {
+    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    *seed >> 8
+}
+
+/// What a game read from a clone, frame by frame.
+#[derive(Default)]
+struct Heard {
+    frames: Vec<Vec<(u16, u16, i32)>>,
+    open: Vec<(u16, u16, i32)>,
+}
+
+impl Heard {
+    fn read(&mut self, reader: &mut Device) {
+        let Ok(events) = reader.fetch_events() else {
+            return;
+        };
+        for event in events {
+            if event.event_type() == EventType::SYNCHRONIZATION {
+                if !self.open.is_empty() {
+                    self.frames.push(std::mem::take(&mut self.open));
+                }
+            } else {
+                self.open
+                    .push((event.event_type().0, event.code(), event.value()));
+            }
+        }
+    }
+
+    fn keys(&self) -> Vec<i32> {
+        self.frames
+            .iter()
+            .flat_map(|frame| frame.iter())
+            .filter(|(kind, code, _)| {
+                *kind == EventType::KEY.0 && *code == KeyCode::BTN_SOUTH.code()
+            })
+            .map(|&(_, _, value)| value)
+            .collect()
+    }
+
+    /// Frames that moved a stick and pressed nothing: the ones the cap is about.
+    fn position_frames(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|frame| {
+                frame
+                    .iter()
+                    .all(|(kind, _, _)| *kind == EventType::ABSOLUTE.0)
+            })
+            .count()
+    }
+}
+
+const STICKS: [AbsoluteAxisCode; 4] = [
+    AbsoluteAxisCode::ABS_X,
+    AbsoluteAxisCode::ABS_Y,
+    AbsoluteAxisCode::ABS_RX,
+    AbsoluteAxisCode::ABS_RY,
+];
+/// Where the flood leaves each stick: beyond the jitter, so no fuzz filter eats it.
+const RESTING: [i32; 4] = [31111, -31111, 30011, -30011];
+
+/// Jitter `sticks` every millisecond for `millis`, tapping A at random; the edges made, in order.
+fn flood_sticks(
+    mut source: VirtualDevice,
+    sticks: &'static [AbsoluteAxisCode],
+    millis: u64,
+) -> std::thread::JoinHandle<(VirtualDevice, Vec<i32>)> {
+    std::thread::spawn(move || {
+        let mut seed = 64;
+        let mut edges = Vec::new();
+        let mut down = false;
+        for step in 0..millis {
+            let last = step + 1 == millis;
+            let mut frame: Vec<InputEvent> = sticks
+                .iter()
+                .enumerate()
+                .map(|(index, axis)| {
+                    let value = if last {
+                        RESTING[index]
+                    } else {
+                        (lcg(&mut seed) % 40_000) as i32 - 20_000
+                    };
+                    InputEvent::new(EventType::ABSOLUTE.0, axis.0, value)
+                })
+                .collect();
+            if lcg(&mut seed).is_multiple_of(23) || (last && down) {
+                down = !down;
+                edges.push(i32::from(down));
+                frame.push(InputEvent::new(
+                    EventType::KEY.0,
+                    KeyCode::BTN_SOUTH.code(),
+                    i32::from(down),
+                ));
+            }
+            source.emit(&frame).expect("emit");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (source, edges)
+    })
+}
+
+/// A clone whose game is read as a game reads it, with nothing on its uinput side to block `pump`.
+fn flooded_seat(found: &pad::Pad) -> (republish::Republisher, Device) {
+    let mut vpad = clone_of(found, 1);
+    clone::nonblocking(&vpad.clone).expect("non-blocking");
+    let reader = open_as_a_game(&vpad.node().expect("the clone's node"));
+    reader.set_nonblocking(true).expect("non-blocking");
+    let mut republisher = republish::Republisher::new(vec![vpad]);
+    let _ = republisher.forward(0);
+    (republisher, reader)
+}
+
+fn pump(republisher: &mut republish::Republisher) {
+    let _ = republisher.forward(0);
+    republisher.feedback(0);
+    republisher.flush_positions();
+}
+
+fn resting_on(reader: &Device, sticks: &[AbsoluteAxisCode]) -> Vec<i32> {
+    let state = reader.get_abs_state().expect("the clone's axes");
+    sticks
+        .iter()
+        .map(|axis| state[axis.0 as usize].value)
+        .collect()
+}
+
+/// danstick#64, test 3: both sticks jittering at 1 kHz while a button is tapped.
+#[test]
+fn a_stick_flood_loses_no_press_and_reaches_the_clone_capped_and_at_its_newest() {
+    needs_uinput!();
+    let mut source = spawn_source();
+    let found = find(&mut source).expect("discover");
+    let (mut republisher, mut reader) = flooded_seat(&found);
+
+    let started = std::time::Instant::now();
+    let flooding = flood_sticks(source, &STICKS, 2000);
+    let mut heard = Heard::default();
+    while !flooding.is_finished() {
+        pump(&mut republisher);
+        heard.read(&mut reader);
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let elapsed = started.elapsed();
+    let (_source, edges) = flooding.join().expect("the flood");
+    for _ in 0..20 {
+        pump(&mut republisher);
+        heard.read(&mut reader);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    assert_eq!(heard.keys(), edges, "every press and release, in order");
+    assert_eq!(resting_on(&reader, &STICKS), RESTING, "the newest position");
+    let cap = (elapsed.as_millis() as u64 / danstick_core::flood::POSITION_GAP_MS) as usize + 2;
+    let frames = heard.position_frames();
+    let counters = republisher.pads[0].flood_counters();
+    eprintln!(
+        "STICK FLOOD {} edges | {frames} position frames in {elapsed:?} (cap {cap}) | {counters:?}",
+        edges.len()
+    );
+    assert!(frames <= cap, "{frames} position frames, cap {cap}");
+    assert!(counters.positions_replaced > 1000, "{counters:?}");
+    republisher.close();
+}
+
+/// danstick#64, test 5: the game stops reading its pad for 200 ms under a stick flood.
+/// evdev keeps 128 events per reader; past that it drops the lot, presses included.
+#[test]
+fn a_game_that_stalls_200ms_finds_every_press_and_the_newest_position_not_a_backlog() {
+    needs_uinput!();
+    let mut source = spawn_source();
+    let found = find(&mut source).expect("discover");
+    let (mut republisher, mut reader) = flooded_seat(&found);
+
+    let flooding = flood_sticks(source, &STICKS[..2], 200);
+    while !flooding.is_finished() {
+        pump(&mut republisher);
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let (_source, edges) = flooding.join().expect("the flood");
+    for _ in 0..20 {
+        pump(&mut republisher);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mut heard = Heard::default();
+    for _ in 0..10 {
+        heard.read(&mut reader);
+    }
+
+    assert!(edges.len() >= 2, "the flood tapped {} times", edges.len());
+    assert_eq!(heard.keys(), edges, "every press made during the stall");
+    assert_eq!(
+        resting_on(&reader, &STICKS[..2]),
+        RESTING[..2],
+        "the newest position"
+    );
+    let frames = heard.position_frames();
+    let cap = (200 / danstick_core::flood::POSITION_GAP_MS) as usize + 3;
+    eprintln!(
+        "CONSUMER STALL {} edges | {frames} position frames waiting (cap {cap})",
+        edges.len()
+    );
+    assert!(
+        frames <= cap,
+        "{frames} position frames replayed, cap {cap}"
+    );
+    republisher.close();
+}
+
+/// A's edges timed from the write on the source to the read on the clone, in ms; a lost one panics.
+fn press_latencies(
+    republisher: &mut republish::Republisher,
+    presser: &mut Presser,
+    reader: &mut Device,
+    presses: usize,
+    mut between: impl FnMut(&mut republish::Republisher),
+) -> Vec<f64> {
+    let mut latencies = Vec::new();
+    for press in 0..presses {
+        let down = i32::from(press % 2 == 0);
+        let sent = std::time::Instant::now();
+        presser
+            .send_events(&[
+                InputEvent::new(EventType::KEY.0, KeyCode::BTN_SOUTH.code(), down),
+                InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0),
+            ])
+            .expect("a press");
+        'arrival: loop {
+            between(republisher);
+            pump(republisher);
+            if let Ok(events) = reader.fetch_events() {
+                for event in events {
+                    if event.event_type() == EventType::KEY && event.value() == down {
+                        latencies.push(sent.elapsed().as_secs_f64() * 1000.0);
+                        break 'arrival;
+                    }
+                }
+            }
+            assert!(
+                sent.elapsed() < Duration::from_secs(1),
+                "press {press} never reached the clone"
+            );
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        let rest = std::time::Instant::now();
+        while rest.elapsed() < Duration::from_millis(5) {
+            between(republisher);
+            pump(republisher);
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+    latencies.sort_by(f64::total_cmp);
+    latencies
+}
+
+/// danstick#64, test 2: a game changing its rumble every millisecond on a pad whose
+/// driver takes 8 ms over each change.
+#[test]
+fn a_rumble_storm_on_an_evdev_pad_neither_delays_a_press_nor_floods_the_pad() {
+    needs_uinput!();
+    let (found, asked, stop, mut presser) = spawn_slow_rumbling_source(4, Duration::from_millis(8));
+    let mut vpad = clone_of(&found, 1);
+    let node = vpad.node().expect("the clone's node");
+    clone::nonblocking(&vpad.clone).expect("non-blocking");
+    let mut reader = open_as_a_game(&node);
+    reader.set_nonblocking(true).expect("non-blocking");
+    let mut republisher = republish::Republisher::new(vec![vpad]);
+    let _ = republisher.forward(0);
+
+    let quiet = press_latencies(&mut republisher, &mut presser, &mut reader, 100, |_| {});
+
+    let storming = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let until = storming.clone();
+    let node_for_game = node.clone();
+    let game = std::thread::spawn(move || {
+        let mut game = open_as_a_game(&node_for_game);
+        let mut effect = game.upload_ff_effect(rumble(1, 1, 0)).expect("an effect");
+        effect.play(1).expect("play");
+        let mut level = 1u16;
+        while until.load(std::sync::atomic::Ordering::Relaxed) {
+            level = level.wrapping_add(211) | 1;
+            effect.update(rumble(level, level, 0)).expect("an update");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Once the last level is on the pad, an erase would replace it in the writer's mailbox.
+        std::thread::sleep(Duration::from_millis(100));
+        // Let go while danstick still answers the clone: unanswered, each erase waits out uinput's 30 s.
+        drop(effect);
+        drop(game);
+        level
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    let started = std::time::Instant::now();
+    let storm = press_latencies(&mut republisher, &mut presser, &mut reader, 100, |_| {});
+    let elapsed = started.elapsed();
+    storming.store(false, std::sync::atomic::Ordering::Relaxed);
+    let last = while_republishing(&mut republisher, move || game.join().expect("the game"));
+    std::thread::sleep(Duration::from_millis(100));
+
+    let uploads: Vec<u16> = asked
+        .try_iter()
+        .filter_map(|asked| match asked {
+            Asked::Upload { strong, .. } => Some(strong),
+            _ => None,
+        })
+        .collect();
+    let counters = republisher.pads[0].flood_counters();
+    eprintln!(
+        "RUMBLE STORM evdev quiet p50={:.2} p95={:.2} | storm p50={:.2} p95={:.2} max={:.2} | {} uploads in {elapsed:?} | {counters:?}",
+        percentile_ms(&quiet, 0.5),
+        percentile_ms(&quiet, 0.95),
+        percentile_ms(&storm, 0.5),
+        percentile_ms(&storm, 0.95),
+        percentile_ms(&storm, 1.0),
+        uploads.len(),
+    );
+    assert!(
+        percentile_ms(&storm, 0.5) < percentile_ms(&quiet, 0.5) + 1.0,
+        "the storm cost a press a millisecond"
+    );
+    assert!(
+        percentile_ms(&storm, 0.95) < 4.0,
+        "a press waited on the pad's driver"
+    );
+    let cap =
+        ((elapsed.as_millis() + 150) as u64 / danstick_core::flood::OUTPUT_GAP_MS) as usize + 3;
+    assert!(uploads.len() <= cap, "{} writes, cap {cap}", uploads.len());
+    assert_eq!(
+        uploads.last(),
+        Some(&last),
+        "the newest level reached the pad"
+    );
+    assert!(counters.output_replaced > 0, "{counters:?}");
+    // Closed while the driver still answers: the writer's last word is an upload.
+    republisher.close();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
 }

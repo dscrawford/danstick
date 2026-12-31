@@ -286,3 +286,91 @@ fn a_slot_whose_player_left_is_reported_empty_when_asked() {
     server.serve(&[seated(0)]);
     assert_eq!(hear(&client).expect("a reply")[21], 0, "gone");
 }
+
+/// danstick#64, test 4: a 1 kHz gyro and a client reading at 50 Hz, which turns as far as the pad.
+#[test]
+fn a_gyro_flood_turns_a_slow_client_as_far_as_the_pad_at_a_bounded_rate() {
+    use danstick_core::flood::{MotionSum, MOTION_GAP_US};
+
+    let (mut server, client, to) = pair();
+    ask(&client, to, Kind::PadData, &[0, 0, 0, 0, 0, 0, 0, 0]);
+    server.serve(&[seated(0)]);
+    client.set_nonblocking(true).expect("non-blocking");
+
+    let mut sum = MotionSum::default();
+    let mut turned = [0.0f64; 3];
+    let mut heard: Vec<(u64, [f32; 3])> = Vec::new();
+    let drain = |heard: &mut Vec<(u64, [f32; 3])>| {
+        let mut packet = [0u8; MAX_PACKET_BYTES];
+        while let Ok(size) = client.recv(&mut packet) {
+            let body = &packet[20..size];
+            let float = |at: usize| f32::from_le_bytes(body[at..at + 4].try_into().expect("4"));
+            heard.push((
+                u64::from_le_bytes(body[48..56].try_into().expect("8")),
+                [float(68), float(72), float(76)],
+            ));
+        }
+    };
+    const SAMPLES: u64 = 2000;
+    for step in 0..SAMPLES {
+        let rate = 120.0 * (step as f32 / 53.0).sin() + 20.0;
+        let sample = Motion {
+            accel: [0.0, -1.0, 0.0],
+            gyro: [rate, -0.5 * rate, 0.25 * rate],
+            timestamp_us: 1_000_000 + step * 1000,
+        };
+        if step > 0 {
+            for (axis, rate) in turned.iter_mut().zip(sample.gyro) {
+                *axis += f64::from(rate) * 0.001;
+            }
+        }
+        sum.add(sample);
+        let due = if step + 1 == SAMPLES {
+            sum.take()
+        } else {
+            sum.take_due()
+        };
+        if let Some(motion) = due {
+            server.publish(
+                &[seated(0)],
+                &[Pad {
+                    motion,
+                    ..Pad::default()
+                }],
+            );
+        }
+        if step % 20 == 19 {
+            drain(&mut heard);
+        }
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    drain(&mut heard);
+
+    let mut at_client = [0.0f64; 3];
+    for pair in heard.windows(2) {
+        assert!(pair[0].0 < pair[1].0, "a stamp did not advance");
+        let seconds = (pair[1].0 - pair[0].0) as f64 / 1e6;
+        for (axis, rate) in at_client.iter_mut().zip(pair[1].1) {
+            *axis += f64::from(rate) * seconds;
+        }
+    }
+    let cap = (SAMPLES * 1000 / MOTION_GAP_US) as usize + 2;
+    eprintln!(
+        "GYRO FLOOD {SAMPLES} samples at 1 kHz | {} sent (cap {cap}) | {} summed | pad turned {turned:.3?} deg, client {at_client:.3?}",
+        heard.len(),
+        sum.summed()
+    );
+    assert!(
+        heard.len() <= cap,
+        "{} samples sent, cap {cap}",
+        heard.len()
+    );
+    assert!(heard.len() > 100, "only {} samples arrived", heard.len());
+    for (pad, client) in turned.iter().zip(at_client) {
+        assert!(
+            (pad - client).abs() < 0.02,
+            "pad {pad} deg, client {client} deg"
+        );
+    }
+    assert_eq!(sum.summed(), SAMPLES - heard.len() as u64);
+}

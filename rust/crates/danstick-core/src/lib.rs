@@ -18,6 +18,7 @@ pub mod dsupad;
 pub mod echo;
 pub mod emit;
 pub mod fields;
+pub mod flood;
 pub mod guess;
 pub mod hide;
 pub mod icons;

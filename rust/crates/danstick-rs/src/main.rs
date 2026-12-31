@@ -654,6 +654,7 @@ fn cmd_run() -> Result<()> {
             match what {
                 reactor::Watched::Source(index) => {
                     let pumped = republisher.forward(index);
+                    reactor.arm_flush(republisher.flush_positions());
                     if pumped.gone {
                         drop_pad(&reactor, &republisher, index);
                     } else {
@@ -676,6 +677,10 @@ fn cmd_run() -> Result<()> {
                 }
                 reactor::Watched::Dsu => serve_motion(motion.as_mut(), &republisher, true),
                 reactor::Watched::Clone(index) => republisher.feedback(index),
+                reactor::Watched::Flush => {
+                    reactor.take_flush();
+                    reactor.arm_flush(republisher.flush_positions());
+                }
                 reactor::Watched::Tick => {
                     let expiries = reactor.take_tick();
                     if expiries > 1 {

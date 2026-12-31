@@ -304,6 +304,7 @@ fn signature(id: PadId) -> String {
 }
 
 /// Whether a journey can run; under DANSTICK_REQUIRE_UINPUT=1 (CI) a skip is a failure.
+/// A journey that can arms a 60 s watchdog.
 fn uinput_writable() -> bool {
     let writable = std::fs::OpenOptions::new()
         .write(true)
@@ -313,7 +314,34 @@ fn uinput_writable() -> bool {
         writable || std::env::var("DANSTICK_REQUIRE_UINPUT").as_deref() != Ok("1"),
         "/dev/uinput is not writable and DANSTICK_REQUIRE_UINPUT=1: the journeys would not run"
     );
+    if writable {
+        watchdog(Duration::from_secs(60));
+    }
     writable
+}
+
+/// Abort the run, naming the test (libtest's name for its thread), if it outlives `budget`.
+fn watchdog(budget: Duration) {
+    use std::io::Write;
+    use std::sync::mpsc;
+    thread_local!(static ARMED: std::cell::RefCell<Option<mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) });
+    let name = std::thread::current()
+        .name()
+        .unwrap_or("a journey")
+        .to_owned();
+    let (armed, disarmed) = mpsc::channel();
+    std::thread::spawn(move || {
+        if disarmed.recv_timeout(budget) == Err(mpsc::RecvTimeoutError::Timeout) {
+            // Not eprintln!: that is captured with the test, and lost with the abort.
+            let _ = writeln!(
+                std::io::stderr(),
+                "HUNG: {name} ran past {}s; aborting the run",
+                budget.as_secs()
+            );
+            std::process::abort();
+        }
+    });
+    ARMED.with(|slot| *slot.borrow_mut() = Some(armed));
 }
 
 struct LiveGuard {
@@ -385,13 +413,78 @@ impl TestPad {
     }
 
     fn with_keys(name: &str, vid: u16, pid: u16, codes: impl Iterator<Item = u16>) -> TestPad {
+        TestPad::build(name, vid, pid, codes, false)
+    }
+
+    /// A pad with rumble motors; whoever holds it answers its driver's side with [`Self::answer_ff`].
+    fn rumbling(name: &str, vid: u16, pid: u16) -> TestPad {
+        let pad = TestPad::build(name, vid, pid, FIRST_KEY..FIRST_KEY + KEY_COUNT, true);
+        danstick_input::clone::nonblocking(&pad.device).expect("non-blocking");
+        pad
+    }
+
+    /// Play the pad's driver: take every effect upload and erase waiting; how many there were.
+    fn answer_ff(&mut self) -> usize {
+        let Ok(events) = self.device.fetch_events() else {
+            return 0;
+        };
+        let events: Vec<InputEvent> = events.collect();
+        let mut answered = 0;
+        for event in events {
+            if let evdev::EventSummary::UInput(request, code, _) = event.destructure() {
+                match code {
+                    evdev::UInputCode::UI_FF_UPLOAD => {
+                        if let Ok(mut upload) = self.device.process_ff_upload(request) {
+                            upload.set_retval(0);
+                            answered += 1;
+                        }
+                    }
+                    evdev::UInputCode::UI_FF_ERASE => {
+                        if let Ok(mut erase) = self.device.process_ff_erase(request) {
+                            erase.set_retval(0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        answered
+    }
+
+    /// Both sticks somewhere else, as one frame.
+    fn jitter(&mut self, seed: &mut u32) {
+        let mut frame = Vec::with_capacity(5);
+        for axis in [
+            AbsoluteAxisCode::ABS_X,
+            AbsoluteAxisCode::ABS_Y,
+            AbsoluteAxisCode::ABS_RX,
+            AbsoluteAxisCode::ABS_RY,
+        ] {
+            *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            frame.push(InputEvent::new(
+                EventType::ABSOLUTE.0,
+                axis.0,
+                (*seed >> 16) as i32 & 0xFF,
+            ));
+        }
+        frame.push(InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0));
+        self.device.emit(&frame).expect("emit");
+    }
+
+    fn build(
+        name: &str,
+        vid: u16,
+        pid: u16,
+        codes: impl Iterator<Item = u16>,
+        rumbles: bool,
+    ) -> TestPad {
         let mut keys = AttributeSet::<KeyCode>::new();
         for code in codes {
             keys.insert(KeyCode::new(code));
         }
         let stick = AbsInfo::new(128, 0, 255, 0, 0, 0);
         let hat = AbsInfo::new(0, -1, 1, 0, 0, 0);
-        let device = VirtualDevice::builder()
+        let builder = VirtualDevice::builder()
             .expect("uinput")
             .name(name)
             .input_id(InputId::new(BusType::BUS_USB, vid, pid, 1))
@@ -408,9 +501,15 @@ impl TestPad {
             .with_absolute_axis(&UinputAbsSetup::new(AbsoluteAxisCode::ABS_HAT0X, hat))
             .expect("hat x")
             .with_absolute_axis(&UinputAbsSetup::new(AbsoluteAxisCode::ABS_HAT0Y, hat))
-            .expect("hat y")
-            .build()
-            .expect("a virtual pad");
+            .expect("hat y");
+        let builder = if rumbles {
+            let mut ff = AttributeSet::<evdev::FFEffectCode>::new();
+            ff.insert(evdev::FFEffectCode::FF_RUMBLE);
+            builder.with_ff(&ff).expect("ff").with_ff_effects_max(4)
+        } else {
+            builder
+        };
+        let device = builder.build().expect("a virtual pad");
         std::thread::sleep(Duration::from_millis(500));
         TestPad { device }
     }
@@ -6798,12 +6897,64 @@ fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
         eprintln!("skipped: /dev/uinput is not writable");
         return;
     }
-    let root = std::env::temp_dir().join(format!("danstick-storm-{}", std::process::id()));
+    let flood = click_storm("quiet", STORM, false);
+    assert!(
+        flood.is_null(),
+        "nothing flooded, yet something was replaced: {flood}"
+    );
+}
+
+const COMBINED_STORM: PadId = PadId {
+    name: "DANSTICK RSTESTFLOOD a",
+    pid: 0x1120,
+    only: "RSTESTFLOOD",
+};
+
+/// danstick#64, test 6: the same clicks under a 1 kHz stick flood and a rumble change every
+/// frame on each seat. (A gyro cannot be paired to a uinput pad; test 4 floods one.)
+#[test]
+fn four_players_in_a_combined_storm_keep_every_press_inside_a_frame() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let flood = click_storm("combined", COMBINED_STORM, true);
+    for player in 1..=4 {
+        let seat = &flood[player.to_string()];
+        assert!(
+            seat["positions_replaced"].as_u64() > Some(1000),
+            "player {player}'s stick flood was not coalesced: {flood}"
+        );
+        assert!(
+            seat["output_replaced"].as_u64() > Some(0),
+            "player {player}'s rumble never outran its pad: {flood}"
+        );
+    }
+}
+
+/// Four seated players clicking together for [`STORM_SECONDS`], `combined` with stick and
+/// rumble floods; the latency asserts are the same either way. Returns `state`'s `flood`.
+fn click_storm(label: &str, id: PadId, combined: bool) -> Value {
+    let root = std::env::temp_dir().join(format!("danstick-storm-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("mkdir");
 
-    let mut pads = four_pads(STORM);
-    let mut daemon = Daemon::start(&root, STORM);
+    let mut pads: Vec<TestPad> = if combined {
+        ["a", "b", "c", "d"]
+            .iter()
+            .enumerate()
+            .map(|(at, letter)| {
+                TestPad::rumbling(
+                    &format!("DANSTICK {} {letter}", id.only),
+                    0x1209,
+                    id.pid + at as u16,
+                )
+            })
+            .collect()
+    } else {
+        four_pads(id)
+    };
+    let mut daemon = Daemon::start(&root, id);
     daemon.pump(1.5);
     for (at, pad) in pads.iter_mut().enumerate() {
         daemon.seat_by_hold_as(pad, at as u64 + 1);
@@ -6840,6 +6991,56 @@ fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
         .set_read_timeout(Some(Duration::from_millis(1)))
         .expect("short reads");
 
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let games: Vec<std::thread::JoinHandle<()>> = (1..=4u64)
+        .filter(|_| combined)
+        .map(|player| {
+            let node = added["roster"]
+                .as_array()
+                .and_then(|roster| roster.iter().find(|p| p["player"] == player))
+                .and_then(|entry| entry["virtual"]["node"].as_str())
+                .expect("a clone node")
+                .to_owned();
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let level = |level: u16| evdev::FFEffectData {
+                    direction: 0,
+                    trigger: evdev::FFTrigger::default(),
+                    replay: evdev::FFReplay {
+                        length: 0,
+                        delay: 0,
+                    },
+                    kind: evdev::FFEffectKind::Rumble {
+                        strong_magnitude: level,
+                        weak_magnitude: level,
+                    },
+                };
+                let mut game = evdev::Device::open(&node).expect("the game's handle");
+                let mut effect = game.upload_ff_effect(level(1)).expect("an effect");
+                effect.play(1).expect("play");
+                let mut now = 1u16;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    now = now.wrapping_add(977) | 1;
+                    effect.update(level(now)).expect("a new level");
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+            })
+        })
+        .collect();
+    let mut seed = 64u32;
+    let mut flooded = Instant::now();
+    // Every millisecond: each pad's sticks move, and its driver takes what danstick wrote it.
+    let mut flood = |pads: &mut [TestPad]| {
+        if !combined || flooded.elapsed() < Duration::from_millis(1) {
+            return;
+        }
+        flooded = Instant::now();
+        for pad in pads.iter_mut() {
+            pad.jitter(&mut seed);
+            pad.answer_ff();
+        }
+    };
+
     // A click is two edges, so every pad changes once per period.
     let period = Duration::from_secs_f64(1.0 / (2.0 * STORM_CPS));
     let edges = (STORM_SECONDS * 2.0 * STORM_CPS) as usize;
@@ -6850,6 +7051,7 @@ fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
         let due = start + period * edge as u32;
         while Instant::now() < due {
             daemon.pump(0.001);
+            flood(&mut pads);
         }
         let value = (edge % 2 == 0) as i32;
         // Rotated each edge so no player is always written, or read, first.
@@ -6875,6 +7077,7 @@ fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
                     }
                 }
             }
+            flood(&mut pads);
             std::hint::spin_loop();
         }
         for at in 0..4 {
@@ -6889,11 +7092,29 @@ fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
     for pad in &mut pads {
         pad.emit(EventType::KEY.0, FIRST_KEY, 0);
     }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    // The games' last words and their effects' erasure still pass through each pad's driver.
+    let settled = Instant::now() + Duration::from_millis(500);
+    while combined && (games.iter().any(|game| !game.is_finished()) || Instant::now() < settled) {
+        for pad in &mut pads {
+            pad.answer_ff();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for game in games {
+        game.join().expect("a game");
+    }
     daemon
         .sock
         .set_read_timeout(Some(Duration::from_millis(100)))
         .expect("long reads");
     daemon.pump(0.3);
+    daemon.events.clear();
+    daemon.send(serde_json::json!({"cmd": "status"}));
+    let flood_cost = daemon
+        .wait_for("state", |_| true, 5.0)
+        .map(|state| state["flood"].clone())
+        .unwrap_or(Value::Null);
 
     let mut medians = Vec::new();
     let mut report = Vec::new();
@@ -6908,7 +7129,7 @@ fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
         medians.push(p50);
         report.push((at + 1, p50, p95, p99, max));
         eprintln!(
-            "STORM player {} n={} p50={p50:.3} p95={p95:.3} p99={p99:.3} max={max:.3} ms lost={}",
+            "STORM {label} player {} n={} p50={p50:.3} p95={p95:.3} p99={p99:.3} max={max:.3} ms lost={}",
             at + 1,
             sample.len(),
             lost[at]
@@ -6917,7 +7138,7 @@ fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
     let spread = medians.iter().copied().fold(f64::MIN, f64::max)
         - medians.iter().copied().fold(f64::MAX, f64::min);
     eprintln!(
-        "STORM {edges} edges per pad in {ran:.2}s ({:.1} cps each), median spread {spread:.3} ms",
+        "STORM {label} {edges} edges per pad in {ran:.2}s ({:.1} cps each), median spread {spread:.3} ms, flood {flood_cost}",
         edges as f64 / ran / 2.0
     );
     assert!(
@@ -6937,6 +7158,7 @@ fn four_players_clicking_twenty_times_a_second_get_the_same_latency() {
     );
     drop(daemon);
     let _ = std::fs::remove_dir_all(&root);
+    flood_cost
 }
 
 const RUMBLE_SWITCH: PadId = PadId {

@@ -13,6 +13,8 @@ pub enum Watched {
     Source(usize),
     Clone(usize),
     Tick,
+    /// The one-shot timer [`Reactor::arm_flush`] set: positions held back are due.
+    Flush,
     Listener,
     Client(i32),
     Session(usize),
@@ -42,6 +44,7 @@ impl Watched {
             Watched::Source(index) => ((index as u64) << TAG_BITS) | TAG_SOURCE,
             Watched::Clone(index) => ((index as u64) << TAG_BITS) | TAG_CLONE,
             Watched::Tick => u64::MAX,
+            Watched::Flush => u64::MAX - 1,
             Watched::Listener => TAG_LISTENER,
             Watched::Client(fd) => ((fd as u64) << TAG_BITS) | TAG_CLIENT,
             Watched::Session(index) => ((index as u64) << TAG_BITS) | TAG_SESSION,
@@ -55,6 +58,9 @@ impl Watched {
     fn from_token(token: u64) -> Watched {
         if token == u64::MAX {
             return Watched::Tick;
+        }
+        if token == u64::MAX - 1 {
+            return Watched::Flush;
         }
         let index = (token >> TAG_BITS) as usize;
         match token & TAG_MASK {
@@ -97,6 +103,7 @@ impl Ready {
 pub struct Reactor {
     epoll: OwnedFd,
     tick: OwnedFd,
+    flush: OwnedFd,
     // Fixed buffer, not a Vec: a cleared Vec has length 0, and rustix reads length not capacity.
     raw: [MaybeUninit<epoll::Event>; MAX_READY],
 }
@@ -133,9 +140,20 @@ impl Reactor {
             epoll::EventData::new_u64(Watched::Tick.token()),
             epoll::EventFlags::IN,
         )?;
+        let flush = rustix::time::timerfd_create(
+            TimerfdClockId::Monotonic,
+            TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK,
+        )?;
+        epoll::add(
+            &epoll,
+            &flush,
+            epoll::EventData::new_u64(Watched::Flush.token()),
+            epoll::EventFlags::IN,
+        )?;
         Ok(Reactor {
             epoll,
             tick,
+            flush,
             raw: [MaybeUninit::uninit(); MAX_READY],
         })
     }
@@ -187,6 +205,35 @@ impl Reactor {
             Ok(8) => u64::from_ne_bytes(buffer),
             _ => 0,
         }
+    }
+}
+
+impl Reactor {
+    /// Report [`Watched::Flush`] once, `after` from now; `None` calls it off.
+    pub fn arm_flush(&self, after: Option<std::time::Duration>) {
+        let zero = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // An all-zero value disarms a timerfd, so "now" is one nanosecond away.
+        let value = after.map_or(zero, |after| Timespec {
+            tv_sec: after.as_secs() as i64,
+            tv_nsec: i64::from(after.subsec_nanos()).max(i64::from(after.as_secs() == 0)),
+        });
+        let _ = rustix::time::timerfd_settime(
+            &self.flush,
+            TimerfdTimerFlags::empty(),
+            &Itimerspec {
+                it_interval: zero,
+                it_value: value,
+            },
+        );
+    }
+
+    /// Consume the flush timer's report, so it is not made again.
+    pub fn take_flush(&self) {
+        let mut buffer = [0u8; 8];
+        let _ = rustix::io::read(&self.flush, &mut buffer);
     }
 }
 
@@ -254,6 +301,30 @@ mod tests {
         let ready = reactor.wait().expect("the tick must wake the loop");
         assert_eq!(ready.iter().collect::<Vec<_>>(), [Watched::Tick]);
         assert!(reactor.take_tick() >= 1);
+    }
+
+    #[test]
+    fn the_flush_timer_fires_once_when_armed_and_not_at_all_when_called_off() {
+        let mut reactor = Reactor::new(Duration::from_secs(3600)).expect("a reactor");
+        assert_eq!(Watched::from_token(Watched::Flush.token()), Watched::Flush);
+        reactor.arm_flush(Some(Duration::from_millis(3)));
+        let started = std::time::Instant::now();
+        let ready: Vec<Watched> = reactor.wait().expect("a wait").iter().collect();
+        assert_eq!(ready, [Watched::Flush]);
+        assert!(started.elapsed() >= Duration::from_millis(3));
+        reactor.take_flush();
+        assert!(reactor.ready_now().expect("a look").is_empty(), "one shot");
+        reactor.arm_flush(Some(Duration::ZERO));
+        std::thread::sleep(Duration::from_millis(1));
+        assert_eq!(reactor.ready_now().expect("a look").iter().count(), 1);
+        reactor.take_flush();
+        reactor.arm_flush(Some(Duration::from_millis(2)));
+        reactor.arm_flush(None);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            reactor.ready_now().expect("a look").is_empty(),
+            "called off"
+        );
     }
 
     #[test]

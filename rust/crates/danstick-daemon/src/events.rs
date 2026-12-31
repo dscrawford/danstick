@@ -31,6 +31,7 @@ pub fn state(
     native: bool,
     ports_off: Vec<u32>,
     rumble_off: Vec<u32>,
+    flood: Vec<(u32, danstick_core::flood::Counters)>,
     held: bool,
 ) -> Value {
     let mut event = StateEvent::new(state, slots, players, build, std::process::id(), identity)
@@ -40,6 +41,10 @@ pub fn state(
     event.native = native;
     event.ports_off = ports_off;
     event.rumble_off = rumble_off;
+    event.flood = flood
+        .into_iter()
+        .filter(|(_, counters)| *counters != Default::default())
+        .collect();
     event.held = held;
     event.following = following;
     event.seating = seating;

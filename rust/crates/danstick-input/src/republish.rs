@@ -1,8 +1,9 @@
 //! Pump events between physical pads and their clones (presses forward, force feedback back).
 
 use std::io::ErrorKind;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use danstick_core::flood;
 use danstick_core::rumble;
 use danstick_core::tuning::{Debouncer, Tuning};
 use evdev::{EventType, InputEvent};
@@ -160,6 +161,8 @@ impl Republisher {
             return;
         };
         vpad.tracker.release_all();
+        // Whatever the release writes to the clone's axes, the slots no longer know.
+        vpad.positions.forget();
         let held = vpad.source.held_keys();
         let mut frame: Vec<InputEvent> = Vec::new();
         for code in held {
@@ -234,9 +237,12 @@ impl Republisher {
                 continue;
             }
             if event.event_type() == EventType::SYNCHRONIZATION {
+                // A frame of positions alone has nothing here: it waits in its slots.
                 if self.frame.is_empty() {
                     continue;
                 }
+                // A press leaves at once, with where the sticks are as it goes.
+                vpad.take_positions(now_ms, &mut self.frame);
                 self.frame.push(event);
                 match vpad.clone.emit(&self.frame) {
                     Ok(()) => {
@@ -249,21 +255,72 @@ impl Republisher {
                 self.frame.clear();
                 continue;
             }
+            let stale = event.event_type() == EventType::ABSOLUTE
+                && crate::clone::event_age(&event) * 1000.0 > flood::POSITION_STALE_MS as f64;
             let Some(shaped) = vpad.shape(event, now_ms) else {
                 continue;
             };
             vpad.tracker
                 .apply(shaped.event_type().0, shaped.code(), shaped.value());
-            self.frame.extend(vpad.outgoing(shaped));
+            for outgoing in vpad.outgoing(shaped) {
+                vpad.sort(outgoing, stale, &mut self.frame);
+            }
         }
         debug_assert!(self.frame.is_empty());
+        if vpad.positions.is_due(now_ms) && emit_positions(vpad, &mut self.frame, now_ms) {
+            out.frames += 1;
+            emitted_any = true;
+        }
         if emitted_any {
             vpad.note_forwarding();
         }
-        if let Some(sample) = vpad.source.motion() {
+        let VirtualPad {
+            source, motion_sum, ..
+        } = vpad;
+        source.drain_motion(|sample| motion_sum.add(sample));
+        if let Some(sample) = vpad.motion_sum.take_due() {
             vpad.tracker.set_motion(sample);
         }
         out
+    }
+
+    /// Send every pad's waiting positions that are due, and say how long until the next are.
+    pub fn flush_positions(&mut self) -> Option<Duration> {
+        let now_ms = self.now_ms();
+        let mut next: Option<u64> = None;
+        for (index, vpad) in self.pads.iter_mut().enumerate() {
+            if vpad.gone {
+                continue;
+            }
+            if self.paused || self.held_back.get(index).copied().unwrap_or(false) {
+                vpad.positions.discard();
+                continue;
+            }
+            if vpad.positions.is_due(now_ms) {
+                emit_positions(vpad, &mut self.frame, now_ms);
+            }
+            if let Some(due) = vpad.positions.due_ms() {
+                next = Some(next.map_or(due, |soonest| soonest.min(due)));
+            }
+        }
+        next.map(|due| Duration::from_millis(due.saturating_sub(now_ms)))
+    }
+
+    /// Give each pad's DSU state the motion summed since the last sent, whatever the gap.
+    pub fn flush_motion(&mut self) {
+        for vpad in self.pads.iter_mut().filter(|vpad| !vpad.gone) {
+            if let Some(sample) = vpad.motion_sum.take() {
+                vpad.tracker.set_motion(sample);
+            }
+        }
+    }
+
+    /// What floods have cost each seat so far, by player.
+    pub fn flood_counters(&self) -> Vec<(u32, flood::Counters)> {
+        self.pads
+            .iter()
+            .map(|vpad| (vpad.player, vpad.flood_counters()))
+            .collect()
     }
 
     /// Service a motion sensor (separate descriptor emitting at its own rate).
@@ -286,7 +343,10 @@ impl Republisher {
                 return out;
             }
         }
-        if let Some(sample) = vpad.sensor.as_ref().and_then(crate::motion::Sensor::motion) {
+        for sample in sensor.take_samples() {
+            vpad.motion_sum.add(sample);
+        }
+        if let Some(sample) = vpad.motion_sum.take_due() {
             vpad.tracker.set_motion(sample);
             out.frames = 1;
         }
@@ -313,8 +373,11 @@ impl Republisher {
         vpad.tuning = tuning;
     }
 
-    /// Deliver every release the debouncers have finished holding.
+    /// Deliver every release the debouncers have finished holding, and (a loop
+    /// with no flush timer still ends a flood within a tick) whatever else is waiting.
     pub fn flush_debounce(&mut self) {
+        self.flush_positions();
+        self.flush_motion();
         if self.paused {
             return;
         }
@@ -421,6 +484,24 @@ impl Republisher {
             .map(|vpad| (vpad.player, vpad.into_reserved()))
             .collect()
     }
+}
+
+/// Send `vpad`'s waiting positions as one frame; whether the clone took it.
+fn emit_positions(vpad: &mut VirtualPad, frame: &mut Vec<InputEvent>, now_ms: u64) -> bool {
+    frame.clear();
+    if vpad.take_positions(now_ms, frame) == 0 {
+        return false;
+    }
+    frame.push(InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0));
+    let sent = match vpad.clone.emit(frame) {
+        Ok(()) => true,
+        Err(error) => {
+            vpad.note_dropped(&error);
+            false
+        }
+    };
+    frame.clear();
+    sent
 }
 
 #[cfg(test)]

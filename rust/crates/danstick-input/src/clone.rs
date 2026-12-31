@@ -6,6 +6,7 @@ use std::ffi::CString;
 use danstick_core::calibration::{AxisCalibration, Declared};
 use danstick_core::dsupad;
 use danstick_core::emit::version_for;
+use danstick_core::flood;
 use danstick_core::profile::Mapping;
 use danstick_core::rumble::{self, Feedback};
 use danstick_core::sdl::AxisSpan;
@@ -14,7 +15,7 @@ use danstick_core::twins::Twins;
 use danstick_core::xbox;
 use evdev::uinput::{VirtualDevice, VirtualDeviceBuilder};
 use evdev::{
-    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, Device, EventType, FFEffect, FFEffectCode,
+    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, Device, EventType, FFEffectCode,
     FFEffectData, InputEvent, InputId, KeyCode, UInputEvent, UinputAbsSetup,
 };
 use log::{info, warn};
@@ -270,12 +271,19 @@ impl Source {
         }
     }
 
-    pub fn upload_ff_effect(&mut self, effect: FFEffectData) -> std::io::Result<FFEffect> {
+    /// Hand over every motion sample read since the last call, oldest first.
+    pub fn drain_motion(&mut self, mut each: impl FnMut(danstick_core::motion::Motion)) {
+        if let Source::Triton(source) = self {
+            source.take_motion().for_each(&mut each);
+        }
+    }
+
+    /// Rumble levels a newer one replaced before a driven source's pad was written.
+    pub fn output_replaced(&self) -> u64 {
         match self {
-            Source::Evdev(device) => device.upload_ff_effect(effect),
-            Source::Triton(_) | Source::Deck(_) => {
-                Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-            }
+            Source::Evdev(_) => 0,
+            Source::Triton(source) => source.output_replaced(),
+            Source::Deck(source) => source.output_replaced(),
         }
     }
 
@@ -302,16 +310,6 @@ impl Source {
             Source::Evdev(_) => Ok(()),
             Source::Triton(source) => source.send_rumble(now_ms),
             Source::Deck(source) => source.send_rumble(now_ms),
-        }
-    }
-
-    /// Pass a gain or autocentre setting on, where the source takes one.
-    pub fn set_ff(&mut self, code: u16, value: i32) -> std::io::Result<()> {
-        match self {
-            Source::Evdev(device) => {
-                device.send_events(&[InputEvent::new(EventType::FORCEFEEDBACK.0, code, value)])
-            }
-            Source::Triton(_) | Source::Deck(_) => Ok(()),
         }
     }
 
@@ -504,8 +502,16 @@ pub struct VirtualPad {
     pub sensor: Option<motion::Sensor>,
     pub dropped: u64,
     pub gone: bool,
-    /// The game's effects by the clone's id, each with its copy on the source once made.
-    effects: BTreeMap<i16, Effect>,
+    /// The game's effects by the clone's id; an evdev source's copies live with `ff_out`.
+    effects: BTreeMap<i16, FFEffectData>,
+    /// An evdev source's force feedback, on its own thread from the first effect on.
+    ff_out: Option<crate::ff_out::Writer>,
+    /// What writers this seat has let go of had replaced.
+    output_replaced_before: u64,
+    /// Sticks and triggers on their way to the clone: one slot each, the newest wins.
+    pub positions: flood::Positions,
+    /// Motion on its way to a DSU client: what is not sent is summed.
+    pub motion_sum: flood::MotionSum,
     /// The republisher's clock at the last rumble sent, for a stop sent without one.
     rumble_clock: u64,
     /// Switched off by the seat's `rumble`: effects are kept and none plays.
@@ -517,13 +523,6 @@ pub struct VirtualPad {
     pub twins: Option<Twins>,
     /// The clone's `eventN`, once udev has made it: it is the clone's for as long as it lives.
     node: Option<String>,
-}
-
-/// One effect a game uploaded to a clone.
-#[derive(Debug)]
-struct Effect {
-    data: FFEffectData,
-    on_source: Option<FFEffect>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -697,18 +696,11 @@ pub fn create_on(
         sensor,
         dropped: 0,
         gone: false,
-        effects: kept
-            .into_iter()
-            .map(|(id, data)| {
-                (
-                    id,
-                    Effect {
-                        data,
-                        on_source: None,
-                    },
-                )
-            })
-            .collect(),
+        effects: kept.into_iter().collect(),
+        ff_out: None,
+        output_replaced_before: 0,
+        positions: flood::Positions::default(),
+        motion_sum: flood::MotionSum::default(),
         rumble_clock: 0,
         rumble_off: false,
         forwarded_any: false,
@@ -1018,11 +1010,7 @@ impl VirtualPad {
     pub fn into_reserved(self) -> Reserved {
         Reserved {
             device: self.clone,
-            effects: self
-                .effects
-                .into_iter()
-                .map(|(id, effect)| (id, effect.data))
-                .collect(),
+            effects: self.effects,
         }
     }
 
@@ -1113,6 +1101,7 @@ impl VirtualPad {
         mapping: &Mapping,
         faces: &BTreeMap<danstick_core::Control, danstick_core::Control>,
     ) {
+        self.positions.forget();
         let mut released = self.outgoing_release_all();
         if !released.is_empty() {
             released.push(InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0));
@@ -1200,63 +1189,98 @@ impl VirtualPad {
         else {
             return;
         };
-        match self.load(upload.effect_id(), upload.effect()) {
-            Ok(()) => upload.set_retval(0),
-            Err(error) => {
-                warn!("player {player}: effect upload failed: {error}");
-                let errno = error
-                    .raw_os_error()
-                    .unwrap_or(rustix::io::Errno::IO.raw_os_error());
-                upload.set_retval(-errno);
-            }
+        // Answered before the pad has it: the game never waits on the pad's driver.
+        self.load(upload.effect_id(), upload.effect());
+        upload.set_retval(0);
+    }
+
+    /// The class of an event bound for the clone.
+    fn class_of(&self, event: &InputEvent) -> flood::Class {
+        let (kind, code) = (event.event_type().0, event.code());
+        if event.event_type() != EventType::ABSOLUTE {
+            return flood::Class::of_clone_event(kind, code, None);
+        }
+        let span = if self.translator.is_some() {
+            xbox::AXES
+                .iter()
+                .find(|axis| axis.0 == code)
+                .map(|&(_, minimum, maximum, _, _)| i64::from(maximum) - i64::from(minimum))
+        } else {
+            self.declared
+                .get(&code)
+                .map(|declared| i64::from(declared.maximum) - i64::from(declared.minimum))
+        };
+        flood::Class::of_clone_event(kind, code, span)
+    }
+
+    /// Put a clone-bound event where its class goes: a position into its slot,
+    /// anything else onto `frame`, to leave with the frame's end.
+    pub fn sort(&mut self, event: InputEvent, stale: bool, frame: &mut Vec<InputEvent>) {
+        if self.class_of(&event) == flood::Class::Position {
+            self.positions.offer(event.code(), event.value(), stale);
+        } else {
+            frame.push(event);
         }
     }
 
-    /// Keep a game's effect, and make or update its copy on the source.
-    fn load(&mut self, id: i16, data: FFEffectData) -> std::io::Result<()> {
+    /// Move every waiting position onto `frame`.
+    pub fn take_positions(&mut self, now_ms: u64, frame: &mut Vec<InputEvent>) -> usize {
+        self.positions.take(now_ms, |code, value| {
+            frame.push(InputEvent::new(EventType::ABSOLUTE.0, code, value));
+        })
+    }
+
+    /// What floods have cost this seat so far.
+    pub fn flood_counters(&self) -> flood::Counters {
+        flood::Counters {
+            positions_replaced: self.positions.replaced(),
+            positions_stale: self.positions.stale(),
+            motion_summed: self.motion_sum.summed(),
+            output_replaced: self.output_replaced_before
+                + self.source.output_replaced()
+                + self
+                    .ff_out
+                    .as_ref()
+                    .map_or(0, crate::ff_out::Writer::replaced),
+            clone_dropped: self.dropped,
+        }
+    }
+
+    /// An evdev source's force feedback writer, started at the first use.
+    fn ff(&mut self) -> Option<&crate::ff_out::Writer> {
+        if self.ff_out.is_none() {
+            use std::os::fd::AsFd;
+            let Source::Evdev(device) = &self.source else {
+                return None;
+            };
+            feedback_of(device)?;
+            // The same open file as the grab: a play written to any other is dropped by it.
+            let fd = device.as_fd().try_clone_to_owned().ok()?;
+            let player = self.player;
+            self.ff_out = crate::ff_out::Writer::spawn(
+                &self.pad.path.display().to_string(),
+                std::time::Duration::from_millis(flood::OUTPUT_GAP_MS),
+                move || Device::from_fd(fd),
+            )
+            .inspect_err(|error| warn!("player {player}: no force feedback writer: {error}"))
+            .ok();
+        }
+        self.ff_out.as_ref()
+    }
+
+    /// Keep a game's effect, and have its copy on the source made or updated.
+    /// A seat whose pad cannot rumble takes the effect and plays nothing.
+    fn load(&mut self, id: i16, data: FFEffectData) {
+        self.effects.insert(id, data);
         if let Some(player) = self.source.driven_rumble() {
             if let Some(rumble) = rumble_of(&data) {
                 player.upload(id, rumble);
             }
-            self.effects.insert(
-                id,
-                Effect {
-                    data,
-                    on_source: None,
-                },
-            );
-            return Ok(());
+            return;
         }
-        // A seat whose pad cannot rumble takes the effect and plays nothing.
-        if self.source.feedback().is_none() {
-            self.effects.insert(
-                id,
-                Effect {
-                    data,
-                    on_source: None,
-                },
-            );
-            return Ok(());
+        if let Some(writer) = self.ff() {
+            writer.load(id, data);
         }
-        // Updated in place: a fresh upload would stop it mid-play, and fail on a
-        // pad with room for one effect while the old one still holds it.
-        if let Some(Effect {
-            on_source: Some(effect),
-            data: kept,
-        }) = self.effects.get_mut(&id)
-        {
-            effect.update(data)?;
-            *kept = data;
-            return Ok(());
-        }
-        let on_source = match self.source.upload_ff_effect(data) {
-            Ok(made) => Some(made),
-            // Fewer slots on the pad than the clone advertises: made at its play instead.
-            Err(error) if no_room(&error) => None,
-            Err(error) => return Err(error),
-        };
-        self.effects.insert(id, Effect { data, on_source });
-        Ok(())
     }
 
     pub fn proxy_erase(&mut self, event: UInputEvent) {
@@ -1273,14 +1297,16 @@ impl VirtualPad {
         if let Some(player) = self.source.driven_rumble() {
             player.erase(id);
         }
+        if let Some(writer) = &self.ff_out {
+            writer.erase(id);
+        }
         erase.set_retval(0);
     }
 
     /// Start (`count` times) or stop (0) one of the game's effects on the source.
     pub fn play(&mut self, virtual_id: u16, count: i32, now_ms: u64) {
-        let player = self.player;
         let id = virtual_id as i16;
-        let Some(effect) = self.effects.get_mut(&id) else {
+        let Some(data) = self.effects.get(&id).copied() else {
             return;
         };
         if self.rumble_off {
@@ -1288,47 +1314,16 @@ impl VirtualPad {
         }
         if let Some(driven) = self.source.driven_rumble() {
             // Given again each play: a source that came back has none of the game's effects.
-            if let Some(rumble) = rumble_of(&effect.data) {
+            if let Some(rumble) = rumble_of(&data) {
                 driven.upload(id, rumble);
             }
             driven.play(id, count, now_ms);
             self.send_rumble(now_ms);
             return;
         }
-        if effect.on_source.is_none() {
-            if count == 0 || self.source.feedback().is_none() {
-                return;
-            }
-            let data = effect.data;
-            let made = match self.source.upload_ff_effect(data) {
-                Err(error) if no_room(&error) => {
-                    // The pad is full: the effect being played takes the others' slots.
-                    for other in self.effects.values_mut() {
-                        other.on_source = None;
-                    }
-                    self.source.upload_ff_effect(data)
-                }
-                made => made,
-            };
-            match made {
-                Ok(made) => {
-                    if let Some(effect) = self.effects.get_mut(&(virtual_id as i16)) {
-                        effect.on_source = Some(made);
-                    }
-                }
-                Err(error) => {
-                    log::debug!("player {player}: effect could not be made again: {error}");
-                    return;
-                }
-            }
-        }
-        let Some(effect) = self.effects.get_mut(&(virtual_id as i16)) else {
-            return;
-        };
-        if let Some(on_source) = effect.on_source.as_mut() {
-            if let Err(error) = on_source.play(count) {
-                log::debug!("player {player}: rumble write failed: {error}");
-            }
+        // Posted with its data: a writer started for a source that came back has none of them.
+        if let Some(writer) = self.ff() {
+            writer.play(id, data, count);
         }
     }
 
@@ -1342,12 +1337,8 @@ impl VirtualPad {
             return;
         }
         self.still();
-        for effect in self.effects.values_mut() {
-            if let Some(on_source) = effect.on_source.as_mut() {
-                if let Err(error) = on_source.play(0) {
-                    log::debug!("player {}: rumble stop failed: {error}", self.player);
-                }
-            }
+        if let Some(writer) = &self.ff_out {
+            writer.stop(self.effects.keys().copied());
         }
     }
 
@@ -1361,36 +1352,27 @@ impl VirtualPad {
 
     /// A gain or autocentre setting, passed to the source.
     pub fn set_ff(&mut self, code: u16, value: i32) {
-        if let Err(error) = self.source.set_ff(code, value) {
-            log::debug!(
-                "player {}: ff setting {code:#x} not taken: {error}",
-                self.player
-            );
+        if let Some(writer) = self.ff() {
+            writer.set(code, value);
         }
     }
 
     /// Let go of every effect's copy on the source, keeping the game's own: each
     /// is made again on its next play, on whatever source is behind the clone then.
     pub fn forget_source_effects(&mut self) {
-        for effect in self.effects.values_mut() {
-            effect.on_source = None;
+        if let Some(writer) = self.ff_out.take() {
+            self.output_replaced_before += writer.replaced();
         }
     }
 
     /// How many effects the game holds on this clone, and how many are on the source.
     pub fn effect_counts(&self) -> (usize, usize) {
         let on_source = self
-            .effects
-            .values()
-            .filter(|effect| effect.on_source.is_some())
-            .count();
+            .ff_out
+            .as_ref()
+            .map_or(0, crate::ff_out::Writer::on_source);
         (self.effects.len(), on_source)
     }
-}
-
-/// The kernel's answer to an upload once every one of the device's effect slots is taken.
-fn no_room(error: &std::io::Error) -> bool {
-    error.raw_os_error() == Some(rustix::io::Errno::NOSPC.raw_os_error())
 }
 
 pub fn capabilities(source: &Device) -> (Vec<u16>, Vec<u16>) {
