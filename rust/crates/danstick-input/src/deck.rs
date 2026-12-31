@@ -87,6 +87,8 @@ const HIDIOCSFEATURE_65: rustix::ioctl::Opcode =
     crate::triton::hidiocsfeature(FEATURE_REPORT_BYTES as u32 + 1);
 /// SDL's `SDL_RUMBLE_RESEND_MS`, for every pad whose driver does not say otherwise.
 pub const RUMBLE_RESEND_MS: u64 = 2000;
+/// The most often a level is written: a feature report holds the read loop up no more (danstick#62).
+pub const RUMBLE_GAP: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// SDL3 `SDL_hidapi_steamdeck.c` `HIDAPI_DriverSteamDeck_RumbleJoystick`'s feature report.
 pub fn rumble_report(low: u16, high: u16) -> [u8; FEATURE_REPORT_BYTES + 1] {
@@ -247,7 +249,7 @@ pub struct Source {
     keys: BTreeMap<u16, i32>,
     axes: BTreeMap<u16, i32>,
     /// Opened at the first rumble: a game that never rumbles writes Steam's device nothing.
-    writer: Option<OwnedFd>,
+    writer: Option<crate::rumble_out::Writer>,
     pub rumble: rumble::Player,
 }
 
@@ -290,18 +292,23 @@ impl Source {
         };
         if self.writer.is_none() {
             use rustix::fs::{Mode, OFlags};
-            let writer = rustix::fs::open(
+            let fd = rustix::fs::open(
                 &self.path,
                 OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW,
                 Mode::empty(),
             )
             .map_err(io::Error::from)?;
+            let writer = crate::rumble_out::Writer::spawn(
+                &self.path.display().to_string(),
+                RUMBLE_GAP,
+                move |low, high| send_feature(&fd, rumble_report(low, high)),
+            )?;
             self.writer = Some(writer);
         }
-        match self.writer.as_ref() {
-            Some(writer) => send_feature(writer, rumble_report(low, high)),
-            None => Ok(()),
+        if let Some(writer) = &self.writer {
+            writer.post(low, high);
         }
+        Ok(())
     }
 
     pub fn path(&self) -> &Path {

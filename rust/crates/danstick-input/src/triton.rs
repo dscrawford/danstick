@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use evdev::{AbsInfo, AbsoluteAxisCode, EventType, InputEvent, KeyCode};
-use log::{debug, info};
+use log::info;
 
 use danstick_core::motion::Motion;
 use danstick_core::rumble;
@@ -53,6 +53,8 @@ const ID_OUT_REPORT_HAPTIC_RUMBLE: u8 = 0x80;
 const HID_RUMBLE_OUTPUT_REPORT_BYTES: usize = 10;
 /// SDL's `TRITON_RUMBLE_RESEND_INTERVAL_MS`: the controller stops its motors after about 50 ms.
 pub const RUMBLE_RESEND_MS: u64 = 40;
+/// The most often a level is written: under the resend, so a running motor never stops (danstick#62).
+pub const RUMBLE_GAP: Duration = Duration::from_millis(20);
 
 /// SDL3 `SDL_hidapi_steam_triton.c` `HIDAPI_DriverSteamTriton_RumbleJoystick`'s output report.
 pub fn rumble_report(low: u16, high: u16) -> [u8; HID_RUMBLE_OUTPUT_REPORT_BYTES] {
@@ -218,6 +220,22 @@ fn send_lizard_off(fd: impl AsFd) -> io::Result<()> {
     unsafe { rustix::ioctl::ioctl(fd, setter) }.map_err(io::Error::from)
 }
 
+/// The pad's output thread: rumble reports, and lizard mode refused at once and every few seconds.
+fn output(fd: &OwnedFd, path: &Path) -> io::Result<crate::rumble_out::Writer> {
+    let rumble = rustix::io::dup(fd).map_err(io::Error::from)?;
+    let lizard = rustix::io::dup(fd).map_err(io::Error::from)?;
+    crate::rumble_out::Writer::spawn_with_chore(
+        &path.display().to_string(),
+        RUMBLE_GAP,
+        move |low, high| {
+            rustix::io::write(&rumble, &rumble_report(low, high))
+                .map(|_| ())
+                .map_err(io::Error::from)
+        },
+        Some((LIZARD_RESEND, Box::new(move || send_lizard_off(&lizard)))),
+    )
+}
+
 const DOCK_USAGE: u32 = 0xFF00_0002;
 
 pub fn slot_is_live(node: &Path) -> bool {
@@ -347,32 +365,33 @@ pub struct Source {
     buttons: BTreeMap<u16, i32>,
     axes: BTreeMap<u16, i32>,
     hat: (i32, i32),
-    last_lizard: Option<Instant>,
     motion: Option<Motion>,
     imu_tick: Option<u64>,
     /// Accumulated microseconds since reading started (wraps handled).
     imu_clock: u64,
     connected: bool,
     pub rumble: rumble::Player,
+    /// Rumble and the lizard-mode refusal, written on their own thread so input never waits.
+    out: crate::rumble_out::Writer,
 }
 
 impl Source {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let mut source = Self {
-            fd: open_hidraw(path)?,
+        let fd = open_hidraw(path)?;
+        let out = output(&fd, path)?;
+        Ok(Self {
+            fd,
             path: path.to_path_buf(),
             buttons: BTreeMap::new(),
             axes: BTreeMap::new(),
             hat: (0, 0),
-            last_lizard: None,
             motion: None,
             imu_tick: None,
             imu_clock: 0,
             connected: false,
             rumble: rumble::Player::new(RUMBLE_RESEND_MS),
-        };
-        source.leave_lizard_mode();
-        Ok(source)
+            out,
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -384,9 +403,8 @@ impl Source {
         let Some((low, high)) = self.rumble.due(now_ms) else {
             return Ok(());
         };
-        rustix::io::write(&self.fd, &rumble_report(low, high))
-            .map(|_| ())
-            .map_err(io::Error::from)
+        self.out.post(low, high);
+        Ok(())
     }
 
     pub fn connected(&self) -> bool {
@@ -418,28 +436,7 @@ impl Source {
         });
     }
 
-    fn leave_lizard_mode(&mut self) {
-        match send_lizard_off(&self.fd) {
-            Ok(()) => self.last_lizard = Some(Instant::now()),
-            Err(error) => debug!(
-                "{}: lizard-mode request refused: {error}",
-                self.path.display()
-            ),
-        }
-    }
-
-    fn keepalive(&mut self) {
-        let due = match self.last_lizard {
-            None => true,
-            Some(at) => at.elapsed() >= LIZARD_RESEND,
-        };
-        if due {
-            self.leave_lizard_mode();
-        }
-    }
-
     pub fn fetch_events(&mut self, out: &mut Vec<InputEvent>) -> io::Result<()> {
-        self.keepalive();
         let before = out.len();
         let mut buffer = [0u8; FEATURE_REPORT_BYTES];
         let mut read_any = false;
@@ -490,7 +487,7 @@ impl Source {
             if connected { "paired" } else { "disconnected" }
         );
         if connected {
-            self.leave_lizard_mode();
+            self.out.chore_now();
             return;
         }
         for (&code, &value) in &self.buttons {
