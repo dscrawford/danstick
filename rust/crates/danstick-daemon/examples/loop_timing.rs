@@ -3,7 +3,8 @@
 //!     tools/in-fake-tree ROOT target/release/examples/loop_timing scan [passes]
 //!     target/release/examples/loop_timing dsu [pads] [clients]
 //!
-//! `LOOP_TIMING_ONLY=discover` times only the lines with that in their name.
+//! `LOOP_TIMING_ONLY=discover` times only the lines with that in their name; `list` prints what
+//! discovery found instead, to compare two builds.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -71,6 +72,14 @@ fn time<T>(what: &str, passes: usize, mut run: impl FnMut() -> T) {
 
 fn scan(passes: usize) {
     let found = pad::discover_all(pad::Filter::default()).unwrap_or_default();
+    if std::env::var("LOOP_TIMING_ONLY").as_deref() == Ok("list") {
+        for pad in &found.pads {
+            println!("{pad:?}");
+        }
+        for device in inventory::events().unwrap_or_default() {
+            println!("{}", device.syspath().display());
+        }
+    }
     let nodes = hotplug::event_nodes();
     println!(
         "{} event nodes, {} pads offered, {} dropped",
