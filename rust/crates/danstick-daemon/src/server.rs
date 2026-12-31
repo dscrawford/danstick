@@ -2907,9 +2907,6 @@ impl Server {
         for device in self.reserved.values_mut() {
             device.answer();
         }
-        for device in self.reserved.values_mut() {
-            device.answer();
-        }
         self.publish_motion();
         self.step_done("republisher");
         self.republish_if_stale();
