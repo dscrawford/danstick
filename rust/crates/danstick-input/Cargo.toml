@@ -17,5 +17,10 @@ serde_json = { workspace = true }
 thiserror = "2"
 log = "0.4"
 
+[features]
+# Test and bench only: `clone::Sink`, a clone with no uinput device behind it. A daemon built
+# without it has no trace of the sink.
+bench = []
+
 [lints]
 workspace = true

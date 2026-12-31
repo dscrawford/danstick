@@ -13,6 +13,7 @@ pub mod isolate;
 pub mod lizard;
 pub mod motion;
 pub mod nintendo;
+pub mod output;
 pub mod pad;
 pub mod profiles;
 pub mod reactor;
