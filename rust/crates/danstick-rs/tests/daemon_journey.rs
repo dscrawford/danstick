@@ -7563,7 +7563,7 @@ fn trace_seat(id: PadId, arrive: bool, walk: Option<Value>) -> Traced {
         &root,
         id,
         &[],
-        &[("DANSTICK_SLOTS", "fixed")],
+        &[("DANSTICK_SLOTS", "fixed"), ("DANSTICK_NO_AUTOATTACH", "1")],
         Some(&root.join("daemon.log")),
     );
     let standing_now = daemon
