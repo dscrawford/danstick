@@ -6740,7 +6740,7 @@ fn a_seat_leaving_leaves_the_other_seats_clones_alone() {
         &root,
         LEAVING,
         &[],
-        &[("DANSTICK_SLOTS", "fixed")],
+        &[("DANSTICK_SLOTS", "fixed"), ("DANSTICK_NO_AUTOATTACH", "1")],
         Some(&root.join("daemon.log")),
     );
     let before = daemon
@@ -7467,4 +7467,286 @@ fn a_stored_walk_keeps_a_stream_pad_off_its_own_controls() {
     );
     let bindings = seat.bindings();
     assert_eq!(bindings["own_controls"], false, "{bindings}");
+}
+
+const TRACE_OWN: PadId = PadId {
+    name: "DANSTICK RSTESTTRACEOWN",
+    pid: 0x028e,
+    only: "RSTESTTRACEOWN",
+};
+const TRACE_HELD: PadId = PadId {
+    name: "DANSTICK RSTESTTRACEHELD",
+    pid: 0x028e,
+    only: "RSTESTTRACEHELD",
+};
+const TRACE_WALKED: PadId = PadId {
+    name: "DANSTICK RSTESTTRACEWALK",
+    pid: 0x028e,
+    only: "RSTESTTRACEWALK",
+};
+
+/// One event on a clone, its timestamp dropped.
+type Said = (u16, u16, i32);
+
+/// One scripted step: its label and the source events it sends as a frame.
+type Step = (&'static str, &'static [Said]);
+
+/// The walk a person would store pressing the Sunshine pad's own controls, as `xboxseries`.
+fn sunshine_walk() -> Value {
+    use danstick_core::sdl::AxisSpan;
+    let keys = [
+        0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
+    ];
+    let stick = AxisSpan::new(-32768, 32767, 0);
+    let trigger = AxisSpan::new(0, 1023, 0);
+    let hat = AxisSpan::new(-1, 1, 0);
+    let spans = [
+        (0x00, stick),
+        (0x01, stick),
+        (0x02, trigger),
+        (0x03, stick),
+        (0x04, stick),
+        (0x05, trigger),
+        (0x10, hat),
+        (0x11, hat),
+    ]
+    .into_iter()
+    .collect();
+    let own =
+        danstick_core::xbox::own_bindings(&keys, &spans, danstick_core::standard::Faces::Xpad);
+    let mapping = danstick_core::profile::Mapping {
+        buttons: own
+            .iter()
+            .map(|(control, binding)| (control.to_string(), *binding))
+            .collect(),
+        layout: "xboxseries".to_owned(),
+        ..Default::default()
+    };
+    serde_json::to_value(mapping).expect("a walk")
+}
+
+/// What a game holding seat 1's reserved 360 clone from launch reads, step by step.
+struct Traced {
+    /// Each step's label and the frames the clone said for it.
+    steps: Vec<(String, Vec<Vec<Said>>)>,
+    /// The clone's keys down and axes once the seat is taken.
+    settled: String,
+    /// Whether the node the game opened is still the clone it was.
+    kept: bool,
+    log: String,
+}
+
+/// Seat a Sunshine pad on xboxseries under fixed slots, on arrival or by a hold,
+/// with `walk` stored for the console, and read seat 1's clone through a script.
+fn trace_seat(id: PadId, arrive: bool, walk: Option<Value>) -> Traced {
+    let name = format!(
+        "{} Sunshine P1 (libvirtualhid) X-Box Series Controller",
+        id.name
+    );
+    let signature = danstick_core::profile::signature(0x045e, 0x028e, &name);
+    let _guard = LiveGuard::for_signature(signature.clone());
+    let root = std::env::temp_dir().join(format!("danstick-{}-{}", id.only, std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("devices")).expect("mkdir");
+    if let Some(walk) = walk {
+        let profile = serde_json::json!({
+            "signature": signature, "mappings": {"console:xboxseries": walk}
+        });
+        std::fs::write(
+            root.join("devices")
+                .join(danstick_core::profile::filename(&signature)),
+            serde_json::to_string_pretty(&profile).expect("json"),
+        )
+        .expect("a profile");
+    }
+    let mut daemon = Daemon::spawn(
+        &root,
+        id,
+        &[],
+        &[("DANSTICK_SLOTS", "fixed"), ("DANSTICK_NO_AUTOATTACH", "1")],
+        Some(&root.join("daemon.log")),
+    );
+    let standing_now = daemon
+        .wait_for("state", |e| standing(e).contains_key(&1), 8.0)
+        .expect("slot 1 never stood");
+    let node = standing(&standing_now)[&1].clone();
+    let mut clone = Watcher::open(&node);
+    daemon.send(serde_json::json!({
+        "cmd": "scope", "console": "xboxseries", "game": "xboxseries/game"
+    }));
+    let arriving: Vec<&str> = if arrive { vec![id.name] } else { Vec::new() };
+    daemon.send(serde_json::json!({
+        "cmd": "seating", "open": true, "players": 1, "arrive": arriving
+    }));
+    daemon.pump(0.5);
+    let mut steps = Vec::new();
+    let mut pad = sunshine_pad(&name);
+    let send = |pad: &mut VirtualDevice, events: &[Said]| {
+        let mut frame: Vec<InputEvent> = events
+            .iter()
+            .map(|&(kind, code, value)| InputEvent::new(kind, code, value))
+            .collect();
+        frame.push(InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0));
+        pad.emit(&frame).expect("emit");
+    };
+    const KEY: u16 = 1;
+    const ABS: u16 = 3;
+    if !arrive {
+        for _ in 0..4 {
+            send(&mut pad, &[(KEY, 0x130, 1)]);
+            let claimed = daemon.wait_for("claim", |_| true, 3.0).is_some();
+            send(&mut pad, &[(KEY, 0x130, 0)]);
+            if claimed {
+                break;
+            }
+            daemon.pump(0.7);
+        }
+    }
+    if daemon
+        .wait_for("state", |e| e["players"][0]["published"] == true, 8.0)
+        .is_none()
+    {
+        let last = daemon.last("state").cloned().unwrap_or_default();
+        let log = std::fs::read_to_string(root.join("daemon.log")).unwrap_or_default();
+        panic!(
+            "{}: the clone never went on the air\nlast state: {last}\n{log}",
+            id.only
+        );
+    }
+    daemon.pump(1.0);
+    steps.push(("seated".to_owned(), clone.frames(&mut daemon, 0.5)));
+    let keys_down: Vec<u16> = clone
+        .device
+        .get_key_state()
+        .map(|keys| keys.iter().map(|key| key.code()).collect())
+        .unwrap_or_default();
+    let axes: Vec<(u16, i32)> = clone
+        .device
+        .get_abs_state()
+        .map(|state| {
+            [0u16, 1, 2, 3, 4, 5, 0x10, 0x11]
+                .iter()
+                .map(|&code| (code, state[code as usize].value))
+                .collect()
+        })
+        .unwrap_or_default();
+    let settled = format!("keys down {keys_down:x?}, axes {axes:?}");
+
+    let script: [Step; 16] = [
+        ("start down", &[(KEY, 0x13b, 1)]),
+        ("start up", &[(KEY, 0x13b, 0)]),
+        ("a down", &[(KEY, 0x130, 1)]),
+        ("a up", &[(KEY, 0x130, 0)]),
+        ("back down", &[(KEY, 0x13a, 1)]),
+        ("back up", &[(KEY, 0x13a, 0)]),
+        ("guide down", &[(KEY, 0x13c, 1)]),
+        ("guide up", &[(KEY, 0x13c, 0)]),
+        ("left trigger pulled", &[(ABS, 0x02, 1023)]),
+        ("left trigger let go", &[(ABS, 0x02, 0)]),
+        ("left stick right", &[(ABS, 0x00, 32767)]),
+        ("left stick centred", &[(ABS, 0x00, 0)]),
+        ("right stick up", &[(ABS, 0x04, -32768)]),
+        ("right stick centred", &[(ABS, 0x04, 0)]),
+        ("d-pad up", &[(ABS, 0x11, -1)]),
+        ("d-pad let go", &[(ABS, 0x11, 0)]),
+    ];
+    for (label, events) in script {
+        send(&mut pad, events);
+        steps.push((label.to_owned(), clone.frames(&mut daemon, 0.4)));
+    }
+    let kept = clone.still_there();
+    drop(daemon);
+    let log = std::fs::read_to_string(root.join("daemon.log")).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&root);
+    Traced {
+        steps,
+        settled,
+        kept,
+        log,
+    }
+}
+
+impl Watcher {
+    /// Every frame the clone says over `seconds`, as the game reads them.
+    fn frames(&mut self, daemon: &mut Daemon, seconds: f64) -> Vec<Vec<Said>> {
+        let deadline = Instant::now() + Duration::from_secs_f64(seconds);
+        let mut frames = Vec::new();
+        let mut frame = Vec::new();
+        while Instant::now() < deadline {
+            if let Ok(events) = self.device.fetch_events() {
+                for event in events {
+                    let said = (event.event_type().0, event.code(), event.value());
+                    frame.push(said);
+                    if event.event_type() == EventType::SYNCHRONIZATION {
+                        frames.push(std::mem::take(&mut frame));
+                    }
+                }
+            }
+            daemon.pump(0.02);
+        }
+        if !frame.is_empty() {
+            frames.push(frame);
+        }
+        frames
+    }
+}
+
+impl Traced {
+    fn print(&self, who: &str) {
+        eprintln!("== {who}: kept {}, settled: {}", self.kept, self.settled);
+        for (label, frames) in &self.steps {
+            eprintln!("   {label}: {frames:?}");
+        }
+    }
+
+    /// The steps after the seat, without the seat's own frames.
+    fn played(&self) -> &[(String, Vec<Vec<Said>>)] {
+        &self.steps[1..]
+    }
+}
+
+/// danstick#73: an unwalked Sunshine pad seated on arrival played nothing in GTA
+/// VI under Wine; walked, it did. The game reads seat 1's reserved 360 clone from
+/// launch. Seated on its own controls, on arrival or by a hold, the clone says
+/// exactly what it says for a walk of those same controls.
+#[test]
+fn an_unwalked_stream_pads_clone_says_what_a_walked_one_does() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let own = trace_seat(TRACE_OWN, true, None);
+    own.print("own controls, seated on arrival");
+    let held = trace_seat(TRACE_HELD, false, None);
+    held.print("own controls, seated by a hold");
+    let walked = trace_seat(TRACE_WALKED, false, Some(sunshine_walk()));
+    walked.print("walked, seated by a hold");
+    for (who, traced) in [("own", &own), ("held", &held), ("walked", &walked)] {
+        assert!(
+            traced.kept,
+            "{who}: the clone the game opened was replaced\n{}",
+            traced.log
+        );
+    }
+    assert!(
+        own.log.contains("clone driven by the pad's own controls"),
+        "{}",
+        own.log
+    );
+    assert_eq!(
+        own.settled, walked.settled,
+        "the seated clone's state differs from a walked one's"
+    );
+    assert_eq!(
+        held.played(),
+        walked.played(),
+        "seated by a hold:\n{}",
+        held.log
+    );
+    assert_eq!(
+        own.played(),
+        walked.played(),
+        "seated on arrival:\n{}",
+        own.log
+    );
 }
