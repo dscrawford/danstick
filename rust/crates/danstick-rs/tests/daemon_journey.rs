@@ -7602,9 +7602,17 @@ fn trace_seat(id: PadId, arrive: bool, walk: Option<Value>) -> Traced {
             daemon.pump(0.7);
         }
     }
-    daemon
+    if daemon
         .wait_for("state", |e| e["players"][0]["published"] == true, 8.0)
-        .expect("the pad's clone never went on the air");
+        .is_none()
+    {
+        let last = daemon.last("state").cloned().unwrap_or_default();
+        let log = std::fs::read_to_string(root.join("daemon.log")).unwrap_or_default();
+        panic!(
+            "{}: the clone never went on the air\nlast state: {last}\n{log}",
+            id.only
+        );
+    }
     daemon.pump(1.0);
     steps.push(("seated".to_owned(), clone.frames(&mut daemon, 0.5)));
     let keys_down: Vec<u16> = clone
