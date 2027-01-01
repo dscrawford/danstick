@@ -139,6 +139,50 @@ pub fn resolved(pad: &Pad, console: &str, game: &str) -> (String, danstick_core:
         .unwrap_or_default()
 }
 
+/// What the game hears a pad through for the scope in play.
+#[derive(Debug, Clone, Default)]
+pub struct InPlay {
+    pub scope: String,
+    pub mapping: danstick_core::profile::Mapping,
+    /// No walk is stored, and the pad plays as itself (`own::in_play`).
+    pub own: bool,
+}
+
+/// The stored walk for the scope in play, or the pad's own controls where nothing is stored.
+pub fn in_play(pad: &Pad, console: &str, game: &str) -> InPlay {
+    let profile = profiles::load(pad, None);
+    if danstick_core::own::standard_console(console)
+        && !danstick_core::own::stored(profile.as_ref(), console, game)
+    {
+        let own = own_controls(pad);
+        if let Some(mapping) = danstick_core::own::in_play(profile.as_ref(), console, game, &own) {
+            return InPlay {
+                scope: danstick_core::scope::console(console),
+                mapping,
+                own: true,
+            };
+        }
+    }
+    let (scope, mapping) = profile
+        .map(|profile| profile.resolve(console, game))
+        .unwrap_or_default();
+    InPlay {
+        scope,
+        mapping,
+        own: false,
+    }
+}
+
+/// A pad's own controls by the kernel's gamepad convention, as `focus` and `native` hear them.
+fn own_controls(pad: &Pad) -> BTreeMap<Control, Binding> {
+    let facts = pad_facts(pad);
+    danstick_core::xbox::own_bindings(
+        &facts.keys,
+        &facts.spans,
+        Faces::of_guid(facts.physical_guid.as_deref()),
+    )
+}
+
 /// The clone's RetroArch profile for the scope in play; empty for a pad with no mapping.
 pub fn retroarch_profile(
     pad: &Pad,
@@ -151,7 +195,7 @@ pub fn retroarch_profile(
     if xbox {
         return xbox_retroarch_profile(player, identity);
     }
-    let (scope, mapping) = resolved(pad, console, game);
+    let InPlay { scope, mapping, .. } = in_play(pad, console, game);
     let bindings = mapping.resolved();
     if bindings.is_empty() {
         return String::new();
@@ -222,7 +266,7 @@ pub fn stored_sdl_line(
     console: &str,
     game: &str,
 ) -> String {
-    let bindings = resolved(pad, console, game).1.resolved();
+    let bindings = in_play(pad, console, game).mapping.resolved();
     if bindings.is_empty() {
         return String::new();
     }

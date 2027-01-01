@@ -25,6 +25,7 @@ pub mod icons;
 pub mod keyboard;
 pub mod layout;
 pub mod motion;
+pub mod own;
 pub mod profile;
 pub mod report;
 pub mod retroarch;

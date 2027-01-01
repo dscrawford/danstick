@@ -1850,6 +1850,7 @@ impl Server {
             return events::error(format!("no controller assigned to player {player}"));
         };
         // An empty scope shows what the clone falls back to, not nothing.
+        let in_play = publish::in_play(&pad, &self.playing.console, &self.playing.game);
         let (asked, (scope, mapping)) = match scope {
             Some(asked) => {
                 let profile = profiles::load(&pad, None).unwrap_or_default();
@@ -1859,10 +1860,15 @@ impl Server {
                     .unwrap_or_else(|| (asked.to_owned(), Default::default()));
                 (asked.to_owned(), found)
             }
-            None => {
-                let found = publish::resolved(&pad, &self.playing.console, &self.playing.game);
-                (found.0.clone(), found)
-            }
+            // The pad's own controls are reported as its own, not as a walk.
+            None if in_play.own => (
+                in_play.scope.clone(),
+                (in_play.scope.clone(), Default::default()),
+            ),
+            None => (
+                in_play.scope.clone(),
+                (in_play.scope.clone(), in_play.mapping.clone()),
+            ),
         };
         danstick_core::report::bindings(
             player,
@@ -1870,6 +1876,7 @@ impl Server {
             &scope,
             &mapping,
             &self.own_bindings(player),
+            in_play.own,
         )
     }
 
@@ -3263,13 +3270,26 @@ impl Server {
 
     /// The capture a pad's clone is driven by, most specific scope first.
     fn mapping_in_play(&self, pad: &Pad) -> danstick_core::profile::Mapping {
-        if self.seating.arrives(pad) {
-            return danstick_core::profile::Mapping::default();
-        }
-        if self.playing.console.is_empty() && self.playing.game.is_empty() {
+        let arrives = self.seating.arrives(pad);
+        if !arrives && self.playing.console.is_empty() && self.playing.game.is_empty() {
             return self.ui_mapping(pad, None);
         }
-        let (scope, mapping) = publish::resolved(pad, &self.playing.console, &self.playing.game);
+        let publish::InPlay {
+            scope,
+            mapping,
+            own,
+        } = publish::in_play(pad, &self.playing.console, &self.playing.game);
+        if own {
+            info!(
+                "{}: no walk for {scope:?}; clone driven by the pad's own controls",
+                clean(&pad.name)
+            );
+            return mapping;
+        }
+        // An arriving pad carries its client's mapping already; a walk on the host would stack.
+        if arrives {
+            return danstick_core::profile::Mapping::default();
+        }
         if !mapping.buttons.is_empty() {
             info!(
                 "{}: clone driven by scope {:?} ({}, {} controls)",
@@ -4840,6 +4860,7 @@ impl Server {
                 configured: publish::has_mapping(&pad),
                 mappings: publish::mapping_scopes(&pad),
                 thin: publish::thin_scopes(&pad),
+                own_controls: publish::in_play(&pad, &self.playing.console, &self.playing.game).own,
                 published: live.contains(&player),
                 keyboard: false,
                 mouse: false,

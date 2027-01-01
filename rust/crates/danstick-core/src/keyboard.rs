@@ -18,6 +18,7 @@ pub fn seat_state(player: u32) -> crate::state::PlayerState {
         configured: true,
         mappings: Vec::new(),
         thin: Vec::new(),
+        own_controls: false,
         published: false,
         keyboard: true,
         mouse: true,

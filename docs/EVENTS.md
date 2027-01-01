@@ -236,7 +236,9 @@ A pad that holds no seat and whose name starts with one of `arrive`'s prefixes
 takes the lowest free seat as soon as seating watches it, with no hold. Pads
 that appear together are seated in node order, so a stream host's virtual pads
 keep the order the client sent them in. Their clones use no capture: the pad
-is already somebody else's mapping (GOTG streams its client's clones). Other
+is already somebody else's mapping (GOTG streams its client's clones), except
+that an unwalked full gamepad on a standard-pad console plays on its own
+controls (see "An unwalked full gamepad" below). Other
 pads still need a hold. With every seat taken, an arriving pad gets `full` once
 and is not offered a seat again until it goes or seating closes. `arrive`
 omitted leaves the list as it was, and `[]` clears it.
@@ -463,6 +465,21 @@ profile from before `"seeding": "generic"` was written is dropped when the
 profile is read, whatever it binds: danstick only ever made one as a copy of
 that console's walk. A profile from before scopes whose one walk was a
 console's is filed under that console.
+
+**An unwalked full gamepad plays a standard-pad console as itself.** When the
+console in play is laid out like the standard gamepad -- `xboxseries`, and
+`generic`, the pad a port is played as -- and the pad has nothing stored under
+any scope the clone reads (the game, the console, the default; a thin walk
+counts as stored), a pad whose own controls cover A, B, X, Y, both shoulders,
+both triggers, both sticks, the d-pad, Back and Start is driven by those own
+controls, in its clone and its SDL line, as if walked with them. This holds
+for a pad seated on arrival too, which is otherwise driven by no capture
+(danstick#73: a Sunshine pad seated for GTA VI was heard by nothing). Every
+other console waits for a walk as before. `state.players[].own_controls` is
+`true` for such a seat and absent otherwise, and the `bindings` event for
+the scope in play carries `"own_controls": true` with `"walked": false` and
+the console's scope. `configured` and `mappings` are unchanged: nothing was
+recorded.
 
 **The generic walk ends with both sticks.** After the buttons it asks the eight
 stick halves, `leftstick_up` to `rightstick_right`, each a push to the stop. A
