@@ -6740,7 +6740,7 @@ fn a_seat_leaving_leaves_the_other_seats_clones_alone() {
         &root,
         LEAVING,
         &[],
-        &[("DANSTICK_SLOTS", "fixed")],
+        &[("DANSTICK_SLOTS", "fixed"), ("DANSTICK_NO_AUTOATTACH", "1")],
         Some(&root.join("daemon.log")),
     );
     let before = daemon
@@ -7716,10 +7716,10 @@ fn an_unwalked_stream_pads_clone_says_what_a_walked_one_does() {
         return;
     }
     let own = trace_seat(TRACE_OWN, true, None);
-    let held = trace_seat(TRACE_HELD, false, None);
-    let walked = trace_seat(TRACE_WALKED, false, Some(sunshine_walk()));
     own.print("own controls, seated on arrival");
+    let held = trace_seat(TRACE_HELD, false, None);
     held.print("own controls, seated by a hold");
+    let walked = trace_seat(TRACE_WALKED, false, Some(sunshine_walk()));
     walked.print("walked, seated by a hold");
     for (who, traced) in [("own", &own), ("held", &held), ("walked", &walked)] {
         assert!(
