@@ -7228,3 +7228,243 @@ fn a_seats_rumble_switch_outlives_its_connection_and_its_pad() {
         .expect("seat 2's rumble never came on");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Sunshine's pad as xpadneo shows it (danstick#73): Bluetooth, 045e:028e, version 0x1130,
+/// xpad's buttons, both sticks, 10-bit triggers and a hat.
+fn sunshine_pad(name: &str) -> VirtualDevice {
+    let mut keys = AttributeSet::<KeyCode>::new();
+    for code in [
+        0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e,
+    ] {
+        keys.insert(KeyCode::new(code));
+    }
+    let stick = AbsInfo::new(0, -32768, 32767, 16, 128, 0);
+    let trigger = AbsInfo::new(0, 0, 1023, 0, 0, 0);
+    let hat = AbsInfo::new(0, -1, 1, 0, 0, 0);
+    let mut builder = VirtualDevice::builder()
+        .expect("uinput")
+        .name(name)
+        .input_id(InputId::new(BusType::BUS_BLUETOOTH, 0x045e, 0x028e, 0x1130))
+        .with_keys(&keys)
+        .expect("keys");
+    for (axis, info) in [
+        (AbsoluteAxisCode::ABS_X, stick),
+        (AbsoluteAxisCode::ABS_Y, stick),
+        (AbsoluteAxisCode::ABS_Z, trigger),
+        (AbsoluteAxisCode::ABS_RX, stick),
+        (AbsoluteAxisCode::ABS_RY, stick),
+        (AbsoluteAxisCode::ABS_RZ, trigger),
+        (AbsoluteAxisCode::ABS_HAT0X, hat),
+        (AbsoluteAxisCode::ABS_HAT0Y, hat),
+    ] {
+        builder = builder
+            .with_absolute_axis(&UinputAbsSetup::new(axis, info))
+            .expect("axis");
+    }
+    let device = builder.build().expect("a virtual pad");
+    std::thread::sleep(Duration::from_millis(500));
+    device
+}
+
+/// One stream pad seated on arrival while `console` is in play, as GOTG's relay seats it.
+struct Streamed {
+    root: PathBuf,
+    daemon: Daemon,
+    pad: VirtualDevice,
+    _guard: LiveGuard,
+}
+
+impl Streamed {
+    /// `walk`, when given, is stored under its scope before the daemon starts.
+    fn seat(id: PadId, console: &str, walk: Option<(&str, Value)>) -> Streamed {
+        let name = format!(
+            "{} Sunshine P1 (libvirtualhid) X-Box Series Controller",
+            id.name
+        );
+        let signature = danstick_core::profile::signature(0x045e, 0x028e, &name);
+        let guard = LiveGuard::for_signature(signature.clone());
+        let root =
+            std::env::temp_dir().join(format!("danstick-{}-{}", id.only, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("devices")).expect("mkdir");
+        if let Some((scope, walk)) = walk {
+            let profile = serde_json::json!({"signature": signature, "mappings": {scope: walk}});
+            std::fs::write(
+                root.join("devices")
+                    .join(danstick_core::profile::filename(&signature)),
+                serde_json::to_string_pretty(&profile).expect("json"),
+            )
+            .expect("a profile");
+        }
+        let mut daemon = Daemon::start_logging(&root, id);
+        daemon.wait_for("state", |_| true, 5.0).expect("a greeting");
+        daemon.send(serde_json::json!({"cmd": "scope", "console": console, "game": format!("{console}/game")}));
+        daemon.send(serde_json::json!({
+            "cmd": "seating", "open": true, "players": 1, "arrive": [id.name]
+        }));
+        daemon.pump(0.5);
+        let pad = sunshine_pad(&name);
+        let claim = daemon
+            .wait_for("claim", |_| true, 5.0)
+            .expect("the stream pad was not seated on arrival");
+        assert_eq!(
+            (claim["player"].as_u64(), claim["name"].as_str()),
+            (Some(1), Some(name.as_str()))
+        );
+        daemon
+            .wait_for("state", |e| e["players"][0]["published"] == true, 5.0)
+            .expect("the stream pad's clone never went on the air");
+        Streamed {
+            root,
+            daemon,
+            pad,
+            _guard: guard,
+        }
+    }
+
+    fn bindings(&mut self) -> Value {
+        self.daemon.events.clear();
+        self.daemon
+            .send(serde_json::json!({"cmd": "bindings", "player": 1}));
+        self.daemon
+            .wait_for("bindings", |_| true, 5.0)
+            .expect("no bindings event")
+    }
+
+    /// Player 1's note in the SDL database, if its line is a guess.
+    fn guessed(&self) -> bool {
+        let sdl = std::fs::read_to_string(self.root.join("sdl_controllers.txt"))
+            .expect("the SDL database");
+        assert!(sdl.contains("danstick Player 1"), "{sdl}");
+        sdl.lines()
+            .any(|line| line.contains("player 1 --") && line.contains("mapping wizard"))
+    }
+
+    fn press_start(&mut self) {
+        for value in [1, 0] {
+            let frame = [
+                InputEvent::new(EventType::KEY.0, 0x13b, value),
+                InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0),
+            ];
+            self.pad.emit(&frame).expect("emit");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.daemon.pump(0.5);
+    }
+}
+
+impl Drop for Streamed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+const OWN_XBOX: PadId = PadId {
+    name: "DANSTICK RSTESTOWNXBOX",
+    pid: 0x028e,
+    only: "RSTESTOWNXBOX",
+};
+const OWN_N64: PadId = PadId {
+    name: "DANSTICK RSTESTOWNNSF",
+    pid: 0x028e,
+    only: "RSTESTOWNNSF",
+};
+const OWN_WALKED: PadId = PadId {
+    name: "DANSTICK RSTESTOWNWALK",
+    pid: 0x028e,
+    only: "RSTESTOWNWALK",
+};
+
+/// danstick#73: GTA VI streamed through Sunshine sat on its idle screen. A full
+/// pad seated on arrival with no walk for the Xbox Series plays on its own
+/// controls, and `state` and `bindings` say so.
+#[test]
+fn an_unwalked_stream_pad_plays_the_xbox_series_on_its_own_controls() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let mut seat = Streamed::seat(OWN_XBOX, "xboxseries", None);
+    let state = seat
+        .daemon
+        .wait_for("state", |e| e["players"][0]["own_controls"] == true, 5.0)
+        .expect("the seat never said it is on its own controls");
+    assert_eq!(state["players"][0]["configured"], false, "{state}");
+    assert!(!seat.guessed(), "player 1's SDL line is still a guess");
+    let sdl =
+        std::fs::read_to_string(seat.root.join("sdl_controllers.txt")).expect("the SDL database");
+    let line = sdl
+        .lines()
+        .find(|line| line.contains("danstick Player 1,"))
+        .expect("player 1's line");
+    for field in [
+        "a:",
+        "b:",
+        "x:",
+        "y:",
+        "back:",
+        "start:",
+        "lefttrigger:",
+        "righttrigger:",
+        "leftx:",
+        "righty:",
+        "dpup:",
+    ] {
+        assert!(line.contains(field), "{field} missing from {line}");
+    }
+
+    let bindings = seat.bindings();
+    assert_eq!(bindings["own_controls"], true, "{bindings}");
+    assert_eq!(bindings["walked"], false, "{bindings}");
+    assert_eq!(bindings["scope"], "console:xboxseries", "{bindings}");
+    assert!(bindings["controls"]["start"].is_array(), "{bindings}");
+
+    seat.press_start();
+    let log = std::fs::read_to_string(seat.root.join("daemon.log")).unwrap_or_default();
+    assert!(
+        log.contains("player 1: forwarding input to the clone"),
+        "Start never reached the clone:\n{log}"
+    );
+}
+
+/// A console laid out otherwise keeps today's behaviour: nothing of its own until walked.
+#[test]
+fn an_unwalked_stream_pad_on_the_n64_is_not_put_on_its_own_controls() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let mut seat = Streamed::seat(OWN_N64, "n64", None);
+    seat.daemon.pump(1.0);
+    let state = seat.daemon.last("state").expect("state").clone();
+    assert!(state["players"][0].get("own_controls").is_none(), "{state}");
+    assert!(
+        seat.guessed(),
+        "player 1's SDL line is not the guess it was"
+    );
+    let bindings = seat.bindings();
+    assert_eq!(bindings["own_controls"], false, "{bindings}");
+}
+
+/// A stored walk for the scope, thin or not, keeps the seat on its walk.
+#[test]
+fn a_stored_walk_keeps_a_stream_pad_off_its_own_controls() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    let thin = serde_json::json!({"layout": "xboxseries", "buttons": {
+        "a": {"kind": "button", "index": 0},
+    }});
+    let mut seat = Streamed::seat(OWN_WALKED, "xboxseries", Some(("console:xboxseries", thin)));
+    seat.daemon.pump(1.0);
+    let state = seat.daemon.last("state").expect("state").clone();
+    assert!(state["players"][0].get("own_controls").is_none(), "{state}");
+    assert_eq!(
+        state["players"][0]["thin"],
+        serde_json::json!(["console:xboxseries"]),
+        "{state}"
+    );
+    let bindings = seat.bindings();
+    assert_eq!(bindings["own_controls"], false, "{bindings}");
+}

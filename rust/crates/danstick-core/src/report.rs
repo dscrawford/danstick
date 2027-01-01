@@ -59,12 +59,15 @@ pub fn fallback(asked: &str, console_in_play: &str) -> Vec<String> {
 }
 
 /// The `bindings` event: every control's inputs, primary first; an unwalked scope is the pad's own.
+///
+/// `own_controls`: the game hears this unwalked seat on those own controls (`own::in_play`).
 pub fn bindings(
     player: u32,
     asked: &str,
     scope: &str,
     mapping: &Mapping,
     own: &BTreeMap<Control, Binding>,
+    own_controls: bool,
 ) -> Value {
     let walked = !mapping.buttons.is_empty();
     let mut controls = serde_json::Map::new();
@@ -85,6 +88,7 @@ pub fn bindings(
         "scope": scope,
         "layout": mapping.layout,
         "walked": walked,
+        "own_controls": own_controls && !walked,
         "controls": controls,
     })
 }
@@ -112,7 +116,7 @@ mod tests {
         mapping.add("a", Binding::button(1));
         mapping.add("z", Binding::button(4));
         mapping.add("z", Binding::button(9));
-        let event = bindings(2, "game:x", "console:gamecube", &mapping, &own());
+        let event = bindings(2, "game:x", "console:gamecube", &mapping, &own(), false);
         assert_eq!(event["walked"], true);
         assert_eq!(event["layout"], "gamecube");
         assert_eq!(
@@ -146,10 +150,32 @@ mod tests {
 
     #[test]
     fn an_unwalked_scope_reports_the_pads_own_controls() {
-        let event = bindings(1, "", "", &Mapping::default(), &own());
+        let event = bindings(1, "", "", &Mapping::default(), &own(), false);
         assert_eq!(event["walked"], false);
+        assert_eq!(event["own_controls"], false);
         assert_eq!(event["controls"]["a"][0]["own"], "a");
         assert_eq!(event["controls"]["dpup"][0]["name"], "Hat 0 Up");
         assert_eq!(event["controls"]["leftstick_left"][0]["name"], "Axis 0-");
+    }
+
+    #[test]
+    fn a_seat_on_its_own_controls_says_so_and_a_walked_one_never_does() {
+        let event = bindings(
+            1,
+            "",
+            "console:xboxseries",
+            &Mapping::default(),
+            &own(),
+            true,
+        );
+        assert_eq!(
+            (event["walked"].as_bool(), event["own_controls"].as_bool()),
+            (Some(false), Some(true))
+        );
+        assert_eq!(event["controls"]["a"][0]["own"], "a");
+        let mut walk = Mapping::default();
+        walk.add("a", Binding::button(1));
+        let event = bindings(1, "", "console:xboxseries", &walk, &own(), true);
+        assert_eq!(event["own_controls"], false);
     }
 }

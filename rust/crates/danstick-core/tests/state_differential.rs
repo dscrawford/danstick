@@ -81,6 +81,7 @@ fn a_player_with_no_mappings_says_so_rather_than_omitting_them() {
         configured: false,
         mappings: Vec::new(),
         thin: Vec::new(),
+        own_controls: false,
         published: true,
         keyboard: false,
         mouse: false,
@@ -89,6 +90,17 @@ fn a_player_with_no_mappings_says_so_rather_than_omitting_them() {
     let value = serde_json::to_value(&player).expect("serialises");
     assert_eq!(value["mappings"], json!([]));
     assert_eq!(value["configured"], false);
+    assert!(value.get("own_controls").is_none(), "{value}");
+    let own = PlayerState {
+        own_controls: true,
+        ..player
+    };
+    let value = serde_json::to_value(&own).expect("serialises");
+    assert_eq!(value["own_controls"], true, "{value}");
+    assert_eq!(
+        value["configured"], false,
+        "own controls are not a recorded walk"
+    );
 }
 
 #[test]

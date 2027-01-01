@@ -3974,3 +3974,28 @@ magnitudes and the length intact. The update lands on the same effect id.
 that would have run it needed no hardware, only a uinput device acting as the
 driver.
 
+
+## A stream pad seated on arrival played nothing in GTA VI
+
+GTA VI on Darner, streamed from GOTG's desktop on 2026-12-31, sat on its idle
+screen through every session. `Sunshine P1 (libvirtualhid) X-Box Series
+Controller` took seat 1 on arrival (#16) and no press reached the game. The
+host's relay walks nothing, and nothing was stored for that pad under
+`console:xboxseries`: a walk from 2026-12-20 was filed under `Sunshine
+(libvirtualhid) …`, and Sunshine now names its pads per slot. Reproduced
+without a stream with a uinput pad shaped like xpadneo's view of it (bus 0x05,
+045e:028e, 0x1130): 32 Start presses over 95 s, no title menu; the same pad
+walked over the game reached it on the first press.
+
+A walk is not needed to know a full Xbox-shaped pad's controls: they are the
+pad's own, the ones `focus` and `native` already hear. Now, on a console laid
+out like the standard gamepad (`xboxseries`, `generic`), a seat with nothing
+stored under any scope the clone reads, whose own controls are a whole
+gamepad, is driven by them as if walked with them: its clone and its SDL line
+alike (`danstick_core::own`). A stored walk, thin included, and every other
+console keep what they had. `state` and `bindings` say `own_controls`, since
+GOTG must tell this apart from a walked seat.
+`an_unwalked_stream_pad_plays_the_xbox_series_on_its_own_controls` holds it.
+
+**Worth generalising.** "Nothing stored" was read as "nothing known". Where
+the pad itself answers the question a walk would, ask the pad.

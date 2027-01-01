@@ -23,6 +23,9 @@ pub struct PlayerState {
     /// Scopes holding a walk too thin to drive a menu, passed over until walked again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thin: Vec<String>,
+    /// Whether the game hears this seat on the pad's own controls, no walk being stored for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_controls: bool,
     /// Whether this seat has a clone on the air.
     #[serde(default)]
     pub published: bool,
