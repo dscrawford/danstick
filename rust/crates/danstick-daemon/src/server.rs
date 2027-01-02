@@ -1266,7 +1266,7 @@ impl Server {
         };
         for vpad in &republisher.pads {
             let _ = self.reactor.unwatch(vpad.source.as_fd());
-            let _ = self.reactor.unwatch(vpad.clone.as_fd());
+            let _ = self.reactor.unwatch(vpad.clone.asked_fd());
             if let Some(sensor) = vpad.sensor.as_ref() {
                 let _ = self.reactor.unwatch(sensor.as_fd());
             }
@@ -1285,7 +1285,7 @@ impl Server {
                 .watch(vpad.source.as_fd(), Watched::Source(index))
                 .and_then(|()| {
                     self.reactor
-                        .watch(vpad.clone.as_fd(), Watched::Clone(index))
+                        .watch(vpad.clone.asked_fd(), Watched::Clone(index))
                 });
             if let Err(error) = watched {
                 warn!(
@@ -3070,9 +3070,18 @@ impl Server {
         let Ok(ready) = self.reactor.ready_now() else {
             return;
         };
+        let ready: Vec<Watched> = ready.iter().collect();
+        // A game's rumble reaches its pad between steps, not after the tick.
+        if let Some(republisher) = self.republisher.as_mut() {
+            for what in &ready {
+                if let Watched::Clone(index) = *what {
+                    republisher.feedback(index);
+                }
+            }
+        }
         let sources: Vec<usize> = ready
             .iter()
-            .filter_map(|what| match what {
+            .filter_map(|what| match *what {
                 Watched::Source(index) => Some(index),
                 _ => None,
             })
@@ -3907,7 +3916,7 @@ impl Server {
         };
         let index = republisher.add(vpad);
         let added = &republisher.pads[index];
-        let (source, clone_fd) = (added.source.as_fd(), added.clone.as_fd());
+        let (source, clone_fd) = (added.source.as_fd(), added.clone.asked_fd());
         let sensor = added.sensor.as_ref().map(|sensor| sensor.as_fd());
         if let Err(error) = self.reactor.watch(source, Watched::Source(index)) {
             warn!("player {player}: could not watch its source: {error}");
@@ -4004,7 +4013,7 @@ impl Server {
             }
             if let Err(error) = self
                 .reactor
-                .watch(vpad.clone.as_fd(), Watched::Clone(index))
+                .watch(vpad.clone.asked_fd(), Watched::Clone(index))
             {
                 warn!("player {}: could not watch its clone: {error}", vpad.player);
             }
@@ -4063,7 +4072,7 @@ impl Server {
         };
         for vpad in &republisher.pads {
             let _ = self.reactor.unwatch(vpad.source.as_fd());
-            let _ = self.reactor.unwatch(vpad.clone.as_fd());
+            let _ = self.reactor.unwatch(vpad.clone.asked_fd());
             if let Some(sensor) = vpad.sensor.as_ref() {
                 let _ = self.reactor.unwatch(sensor.as_fd());
             }

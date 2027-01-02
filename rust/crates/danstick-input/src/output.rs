@@ -1,9 +1,10 @@
 //! What a clone's frames are written to and its force feedback read from.
 
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use evdev::uinput::{FFEraseEvent, FFUploadEvent, VirtualDevice};
-use evdev::{FFEffectData, InputEvent, UInputEvent};
+use evdev::uinput::VirtualDevice;
+use evdev::{EventSummary, FFEffectData, InputEvent, UInputCode};
 
 #[cfg(feature = "bench")]
 pub use sink::{Sink, RECORD_BYTES};
@@ -11,15 +12,190 @@ pub use sink::{Sink, RECORD_BYTES};
 /// A clone's device: uinput, always, in a daemon.
 #[derive(Debug)]
 pub enum Output {
-    Uinput(VirtualDevice),
+    Uinput(Uinput),
     /// Test and bench only: a pair of descriptors standing in for `/dev/uinput`.
     #[cfg(feature = "bench")]
     Sink(Sink),
 }
 
-impl From<VirtualDevice> for Output {
-    fn from(device: VirtualDevice) -> Self {
-        Output::Uinput(device)
+/// What a game asked of a clone, its uploads and erases already answered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Asked {
+    Upload {
+        id: i16,
+        data: FFEffectData,
+    },
+    Erase {
+        id: i16,
+    },
+    /// An `EV_FF` play, stop or gain.
+    Event(InputEvent),
+}
+
+/// A uinput clone whose force feedback requests are answered on their own thread.
+#[derive(Debug)]
+pub struct Uinput {
+    // Dropped first: the thread holds the device open until it is joined.
+    answerer: Answerer,
+    device: Arc<Mutex<VirtualDevice>>,
+    writer: OwnedFd,
+}
+
+impl Output {
+    /// A clone on `device`, its force feedback answered by a thread of its own.
+    pub fn new(device: VirtualDevice) -> std::io::Result<Output> {
+        let writer = device.as_fd().try_clone_to_owned()?;
+        let device = Arc::new(Mutex::new(device));
+        let answerer = Answerer::spawn(&device)?;
+        Ok(Output::Uinput(Uinput {
+            answerer,
+            device,
+            writer,
+        }))
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Answer every request waiting on `device`, handing what was asked to `publish` first:
+/// a game's call returns only once the loop can see what it asked. Whether anything was.
+fn answer_waiting(
+    device: &mut VirtualDevice,
+    publish: impl FnOnce(&mut Vec<Asked>),
+) -> std::io::Result<bool> {
+    let events: Vec<InputEvent> = device.fetch_events()?.collect();
+    let mut asked = Vec::with_capacity(events.len());
+    let (mut uploads, mut erases) = (Vec::new(), Vec::new());
+    for event in events {
+        match event.destructure() {
+            EventSummary::UInput(request, UInputCode::UI_FF_UPLOAD, _) => {
+                if let Ok(mut upload) = device.process_ff_upload(request) {
+                    asked.push(Asked::Upload {
+                        id: upload.effect_id(),
+                        data: upload.effect(),
+                    });
+                    upload.set_retval(0);
+                    uploads.push(upload);
+                }
+            }
+            EventSummary::UInput(request, UInputCode::UI_FF_ERASE, _) => {
+                if let Ok(mut erase) = device.process_ff_erase(request) {
+                    asked.push(Asked::Erase {
+                        id: erase.effect_id() as i16,
+                    });
+                    erase.set_retval(0);
+                    erases.push(erase);
+                }
+            }
+            EventSummary::ForceFeedback(..) => asked.push(Asked::Event(event)),
+            _ => {}
+        }
+    }
+    let any = !asked.is_empty();
+    if any {
+        publish(&mut asked);
+    }
+    // Each game's ioctl returns as its answer is dropped.
+    drop(uploads);
+    drop(erases);
+    Ok(any)
+}
+
+/// The thread answering one clone's uploads and erases, whatever the loop is doing.
+#[derive(Debug)]
+struct Answerer {
+    shared: Arc<Shared>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Debug)]
+struct Shared {
+    asked: Mutex<Vec<Asked>>,
+    /// Readable while `asked` has something for the loop.
+    wake: OwnedFd,
+    stop: OwnedFd,
+}
+
+fn eventfd() -> std::io::Result<OwnedFd> {
+    use rustix::event::EventfdFlags;
+    Ok(rustix::event::eventfd(
+        0,
+        EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK,
+    )?)
+}
+
+fn signal(fd: &OwnedFd) {
+    let _ = rustix::io::write(fd, &1u64.to_ne_bytes());
+}
+
+impl Answerer {
+    fn spawn(device: &Arc<Mutex<VirtualDevice>>) -> std::io::Result<Answerer> {
+        let watch = locked(device).as_fd().try_clone_to_owned()?;
+        rustix::fs::fcntl_setfl(
+            &watch,
+            rustix::fs::fcntl_getfl(&watch)? | rustix::fs::OFlags::NONBLOCK,
+        )?;
+        let shared = Arc::new(Shared {
+            asked: Mutex::new(Vec::new()),
+            wake: eventfd()?,
+            stop: eventfd()?,
+        });
+        let thread = std::thread::Builder::new()
+            .name("danstick-ff".into())
+            .spawn({
+                let shared = Arc::clone(&shared);
+                let device = Arc::clone(device);
+                move || answer(&device, &watch, &shared)
+            })?;
+        Ok(Answerer {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    fn take(&self, out: &mut Vec<Asked>) {
+        let mut count = [0u8; 8];
+        let _ = rustix::io::read(&self.shared.wake, &mut count);
+        out.append(&mut locked(&self.shared.asked));
+    }
+}
+
+impl Drop for Answerer {
+    fn drop(&mut self) {
+        signal(&self.shared.stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn answer(device: &Mutex<VirtualDevice>, watch: &OwnedFd, shared: &Shared) {
+    use rustix::event::{PollFd, PollFlags};
+    loop {
+        let mut fds = [
+            PollFd::new(watch, PollFlags::IN),
+            PollFd::new(&shared.stop, PollFlags::IN),
+        ];
+        match rustix::event::poll(&mut fds, None) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return,
+        }
+        if !fds[1].revents().is_empty() {
+            return;
+        }
+        let answered = answer_waiting(&mut locked(device), |asked| {
+            locked(&shared.asked).append(asked);
+        });
+        match answered {
+            // Woken only once the game has its answer: the loop must not take its CPU first.
+            Ok(true) => signal(&shared.wake),
+            Ok(false) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
     }
 }
 
@@ -48,57 +224,40 @@ impl Output {
     #[inline]
     pub fn emit(&mut self, events: &[InputEvent]) -> std::io::Result<()> {
         match self {
-            Output::Uinput(device) => write_whole(device.as_fd(), as_bytes(events)),
+            Output::Uinput(clone) => write_whole(clone.writer.as_fd(), as_bytes(events)),
             #[cfg(feature = "bench")]
             Output::Sink(sink) => sink.emit(events),
         }
     }
 
-    /// What a game asked of the clone since the last read.
-    #[inline]
-    pub fn fetch_events(&mut self) -> std::io::Result<Vec<InputEvent>> {
-        let mut events = Vec::new();
-        self.fetch_into(&mut events)?;
-        Ok(events)
-    }
-
-    /// Append what a game asked of the clone since the last read.
-    #[inline]
-    pub fn fetch_into(&mut self, out: &mut Vec<InputEvent>) -> std::io::Result<()> {
+    /// Append what a game asked of the clone since the last call; the game has its answers.
+    pub fn take_asked(&mut self, out: &mut Vec<Asked>) -> std::io::Result<()> {
         match self {
-            Output::Uinput(device) => {
-                out.extend(device.fetch_events()?);
+            Output::Uinput(clone) => {
+                clone.answerer.take(out);
                 Ok(())
             }
             #[cfg(feature = "bench")]
-            Output::Sink(sink) => sink.fetch_into(out),
+            Output::Sink(sink) => match sink.take_asked(out) {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+                other => other,
+            },
         }
     }
 
-    /// Take the effect a game is uploading; the game waits until the answer is dropped.
-    #[inline]
-    pub fn begin_upload(&mut self, event: UInputEvent) -> std::io::Result<Upload> {
+    /// What is readable whenever [`Output::take_asked`] has something to give.
+    pub fn asked_fd(&self) -> BorrowedFd<'_> {
         match self {
-            Output::Uinput(device) => device.process_ff_upload(event).map(Upload::Uinput),
+            Output::Uinput(clone) => clone.answerer.shared.wake.as_fd(),
             #[cfg(feature = "bench")]
-            Output::Sink(sink) => sink.begin_upload(event),
-        }
-    }
-
-    /// Take the erase a game is asking for; the game waits until the answer is dropped.
-    #[inline]
-    pub fn begin_erase(&mut self, event: UInputEvent) -> std::io::Result<Erase> {
-        match self {
-            Output::Uinput(device) => device.process_ff_erase(event).map(Erase::Uinput),
-            #[cfg(feature = "bench")]
-            Output::Sink(sink) => sink.begin_erase(event),
+            Output::Sink(sink) => sink.as_fd(),
         }
     }
 
     /// This device's `eventN`, if udev has made it yet; a sink has none.
     pub fn event_node(&mut self) -> Option<String> {
         match self {
-            Output::Uinput(device) => device
+            Output::Uinput(clone) => locked(&clone.device)
                 .enumerate_dev_nodes_blocking()
                 .ok()?
                 .find_map(|path| {
@@ -115,124 +274,21 @@ impl Output {
     }
 }
 
-impl AsFd for Output {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        match self {
-            Output::Uinput(device) => device.as_fd(),
-            #[cfg(feature = "bench")]
-            Output::Sink(sink) => sink.as_fd(),
-        }
-    }
-}
-
-impl AsRawFd for Output {
-    fn as_raw_fd(&self) -> RawFd {
-        self.as_fd().as_raw_fd()
-    }
-}
-
-/// An effect upload being answered.
-pub enum Upload {
-    Uinput(FFUploadEvent),
-    #[cfg(feature = "bench")]
-    Sink {
-        id: i16,
-        data: FFEffectData,
-    },
-}
-
-impl Upload {
-    #[inline]
-    pub fn effect_id(&self) -> i16 {
-        match self {
-            Upload::Uinput(upload) => upload.effect_id(),
-            #[cfg(feature = "bench")]
-            Upload::Sink { id, .. } => *id,
-        }
-    }
-
-    #[inline]
-    pub fn effect(&self) -> FFEffectData {
-        match self {
-            Upload::Uinput(upload) => upload.effect(),
-            #[cfg(feature = "bench")]
-            Upload::Sink { data, .. } => *data,
-        }
-    }
-
-    #[inline]
-    pub fn set_retval(&mut self, value: i32) {
-        match self {
-            Upload::Uinput(upload) => upload.set_retval(value),
-            #[cfg(feature = "bench")]
-            Upload::Sink { .. } => {
-                let _ = value;
-            }
-        }
-    }
-}
-
-impl std::fmt::Debug for Upload {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Upload({})", self.effect_id())
-    }
-}
-
-/// An effect erase being answered.
-pub enum Erase {
-    Uinput(FFEraseEvent),
-    #[cfg(feature = "bench")]
-    Sink {
-        id: u32,
-    },
-}
-
-impl Erase {
-    #[inline]
-    pub fn effect_id(&self) -> u32 {
-        match self {
-            Erase::Uinput(erase) => erase.effect_id(),
-            #[cfg(feature = "bench")]
-            Erase::Sink { id } => *id,
-        }
-    }
-
-    #[inline]
-    pub fn set_retval(&mut self, value: i32) {
-        match self {
-            Erase::Uinput(erase) => erase.set_retval(value),
-            #[cfg(feature = "bench")]
-            Erase::Sink { .. } => {
-                let _ = value;
-            }
-        }
-    }
-}
-
-impl std::fmt::Debug for Erase {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Erase({})", self.effect_id())
-    }
-}
-
 #[cfg(feature = "bench")]
 mod sink {
     use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use danstick_core::rumble::Rumble;
+    use evdev::UInputCode;
     use evdev::{EventType, FFEffectData, FFEffectKind, FFReplay, FFTrigger, InputEvent};
-    use evdev::{UInputCode, UInputEvent};
 
-    use super::{write_whole, Erase, Upload};
+    use super::{write_whole, Asked};
 
     /// One `struct input_event` as a 64-bit kernel lays it out: seconds, microseconds, type,
     /// code, value.
     pub const RECORD_BYTES: usize = 24;
     const READ_RECORDS: usize = 64;
-
-    /// A request read and not yet answered: its id, the effect's id, and an upload's effect.
-    type Request = (i32, i16, Option<FFEffectData>);
 
     /// Test and bench only: a clone with no uinput device behind it.
     ///
@@ -247,7 +303,6 @@ mod sink {
         events: OwnedFd,
         requests: OwnedFd,
         bytes: Vec<u8>,
-        pending: Vec<Request>,
     }
 
     fn record(time: [u8; 16], kind: u16, code: u16, value: i32) -> [u8; RECORD_BYTES] {
@@ -266,7 +321,6 @@ mod sink {
                 events,
                 requests,
                 bytes: Vec::with_capacity(64 * RECORD_BYTES),
-                pending: Vec::new(),
             }
         }
 
@@ -322,7 +376,7 @@ mod sink {
             write_whole(self.events.as_fd(), &self.bytes)
         }
 
-        pub(super) fn fetch_into(&mut self, out: &mut Vec<InputEvent>) -> std::io::Result<()> {
+        pub(super) fn take_asked(&mut self, out: &mut Vec<Asked>) -> std::io::Result<()> {
             let mut buffer = [0u8; READ_RECORDS * RECORD_BYTES];
             let size = rustix::io::read(&self.requests, &mut buffer)?;
             let records = buffer[..size].as_chunks::<RECORD_BYTES>().0;
@@ -331,46 +385,32 @@ mod sink {
                 let kind = u16_at(16);
                 let code = u16_at(18);
                 let value = i32::from_ne_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-                if kind == EventType::UINPUT.0 {
-                    let id = u16_at(0) as i16;
-                    let effect = (code == UInputCode::UI_FF_UPLOAD.0).then(|| FFEffectData {
-                        direction: 0,
-                        trigger: FFTrigger::default(),
-                        replay: FFReplay {
-                            length: u16_at(6),
-                            delay: u16_at(8),
-                        },
-                        kind: FFEffectKind::Rumble {
-                            strong_magnitude: u16_at(2),
-                            weak_magnitude: u16_at(4),
-                        },
-                    });
-                    self.pending.push((value, id, effect));
-                }
-                out.push(InputEvent::new(kind, code, value));
+                let id = u16_at(0) as i16;
+                out.push(match (kind, code) {
+                    (kind, code)
+                        if kind == EventType::UINPUT.0 && code == UInputCode::UI_FF_UPLOAD.0 =>
+                    {
+                        Asked::Upload {
+                            id,
+                            data: FFEffectData {
+                                direction: 0,
+                                trigger: FFTrigger::default(),
+                                replay: FFReplay {
+                                    length: u16_at(6),
+                                    delay: u16_at(8),
+                                },
+                                kind: FFEffectKind::Rumble {
+                                    strong_magnitude: u16_at(2),
+                                    weak_magnitude: u16_at(4),
+                                },
+                            },
+                        }
+                    }
+                    (kind, _) if kind == EventType::UINPUT.0 => Asked::Erase { id },
+                    _ => Asked::Event(InputEvent::new(kind, code, value)),
+                });
             }
             Ok(())
-        }
-
-        fn take(&mut self, event: UInputEvent) -> std::io::Result<Request> {
-            let at = self
-                .pending
-                .iter()
-                .position(|(request, ..)| *request == event.value())
-                .ok_or(std::io::ErrorKind::InvalidInput)?;
-            Ok(self.pending.swap_remove(at))
-        }
-
-        pub(super) fn begin_upload(&mut self, event: UInputEvent) -> std::io::Result<Upload> {
-            match self.take(event)? {
-                (_, id, Some(data)) => Ok(Upload::Sink { id, data }),
-                _ => Err(std::io::ErrorKind::InvalidInput.into()),
-            }
-        }
-
-        pub(super) fn begin_erase(&mut self, event: UInputEvent) -> std::io::Result<Erase> {
-            let (_, id, _) = self.take(event)?;
-            Ok(Erase::Sink { id: id as u32 })
         }
     }
 
@@ -388,7 +428,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use danstick_core::rumble::Rumble;
-    use evdev::{EventSummary, EventType, FFEffectKind, InputEvent, UInputCode};
+    use evdev::{EventSummary, EventType, FFEffectKind, InputEvent};
     use rustix::fs::{fcntl_setfl, OFlags};
 
     use super::*;
@@ -484,7 +524,9 @@ mod tests {
     #[test]
     fn a_game_uploads_plays_and_erases_an_effect_through_a_sink() {
         let (mut output, _clone, mut game) = sink();
-        assert!(output.fetch_events().is_err(), "nothing asked yet");
+        let mut asked = Vec::new();
+        output.take_asked(&mut asked).expect("nothing asked yet");
+        assert!(asked.is_empty());
         let rumble = Rumble {
             strong: 0x4000,
             weak: 0x1234,
@@ -495,15 +537,11 @@ mod tests {
         game.write_all(&Sink::play(2, 1)).expect("play");
         game.write_all(&Sink::erase(8, 2)).expect("erase");
 
-        let events = output.fetch_events().expect("three requests");
-        assert_eq!(events.len(), 3);
-        let EventSummary::UInput(upload, UInputCode::UI_FF_UPLOAD, 7) = events[0].destructure()
+        output.take_asked(&mut asked).expect("three requests");
+        let [Asked::Upload { id: 2, data }, Asked::Event(play), Asked::Erase { id: 2 }] = asked[..]
         else {
-            panic!("not an upload: {:?}", events[0]);
+            panic!("not an upload, a play and an erase: {asked:?}");
         };
-        let mut answer = output.begin_upload(upload).expect("the upload");
-        assert_eq!(answer.effect_id(), 2);
-        let data = answer.effect();
         assert_eq!((data.replay.length, data.replay.delay), (250, 3));
         assert_eq!(
             data.kind,
@@ -512,19 +550,10 @@ mod tests {
                 weak_magnitude: 0x1234
             }
         );
-        answer.set_retval(0);
-        assert!(output.begin_upload(upload).is_err(), "answered twice");
-
-        let EventSummary::ForceFeedback(_, code, 1) = events[1].destructure() else {
-            panic!("not a play: {:?}", events[1]);
+        let EventSummary::ForceFeedback(_, code, 1) = play.destructure() else {
+            panic!("not a play: {play:?}");
         };
         assert_eq!(code.0, 2);
-
-        let EventSummary::UInput(erase, UInputCode::UI_FF_ERASE, 8) = events[2].destructure()
-        else {
-            panic!("not an erase: {:?}", events[2]);
-        };
-        assert_eq!(output.begin_erase(erase).expect("the erase").effect_id(), 2);
     }
 }
 

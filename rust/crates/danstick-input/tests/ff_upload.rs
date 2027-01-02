@@ -70,7 +70,7 @@ fn serve(pads: Vec<VirtualPad>, stop: Arc<AtomicBool>) -> std::thread::JoinHandl
                 .watch(vpad.source.as_fd(), Watched::Source(index))
                 .expect("watch the pad");
             reactor
-                .watch(vpad.clone.as_fd(), Watched::Clone(index))
+                .watch(vpad.clone.asked_fd(), Watched::Clone(index))
                 .expect("watch the clone");
         }
         let mut republisher = Republisher::new(pads);
@@ -309,7 +309,6 @@ fn a_games_rumble_update_on_a_puck_seat_never_waits_a_millisecond() {
         Source::Triton(Box::new(source)),
     )
     .expect("a clone");
-    clone::nonblocking(&vpad.clone).expect("non-blocking");
     let node = vpad.node().expect("the clone's node");
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -458,7 +457,6 @@ fn a_games_rumble_update_on_a_slow_evdev_pad_never_waits_a_millisecond() {
     )
     .expect("a clone");
     vpad.source.set_nonblocking(true).expect("non-blocking");
-    clone::nonblocking(&vpad.clone).expect("non-blocking");
     let node = vpad.node().expect("the clone's node");
 
     let rate = Arc::new(AtomicU64::new(0));

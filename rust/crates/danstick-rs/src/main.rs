@@ -613,7 +613,7 @@ fn cmd_run() -> Result<()> {
             .watch(vpad.source.as_fd(), reactor::Watched::Source(index))
             .context("watching a pad")?;
         reactor
-            .watch(vpad.clone.as_fd(), reactor::Watched::Clone(index))
+            .watch(vpad.clone.asked_fd(), reactor::Watched::Clone(index))
             .context("watching a clone")?;
         if let Some(sensor) = vpad.sensor.as_ref() {
             reactor
