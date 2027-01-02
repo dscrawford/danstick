@@ -9,7 +9,7 @@ use danstick_core::tuning::{Debouncer, Tuning};
 use evdev::{EventType, InputEvent};
 use log::warn;
 
-use crate::clone::{forwarded, Source, VirtualPad};
+use crate::clone::{forwarded, Asked, Source, VirtualPad};
 use crate::pad::Pad;
 
 const FRAME_HINT: usize = 64;
@@ -45,7 +45,7 @@ pub struct Republisher {
     tap: bool,
     tapped: Vec<InputEvent>,
     /// What a game asked of the clone being serviced, kept for its room.
-    asked: Vec<InputEvent>,
+    asked: Vec<crate::clone::Asked>,
     /// What one source event became for the clone, kept for its room.
     translated: Vec<InputEvent>,
 }
@@ -441,22 +441,23 @@ impl Republisher {
             return;
         };
         self.asked.clear();
-        if vpad.clone.fetch_into(&mut self.asked).is_err() {
+        if vpad.clone.take_asked(&mut self.asked).is_err() {
             return;
         }
         let now_ms = self.started.elapsed().as_millis() as u64;
-        for event in self.asked.drain(..) {
-            match event.destructure() {
-                evdev::EventSummary::UInput(uinput, code, _) => match code {
-                    evdev::UInputCode::UI_FF_UPLOAD => vpad.proxy_upload(uinput),
-                    evdev::UInputCode::UI_FF_ERASE => vpad.proxy_erase(uinput),
-                    _ => {}
-                },
-                evdev::EventSummary::ForceFeedback(_, code, value) => match code.0 {
-                    rumble::FF_GAIN | rumble::FF_AUTOCENTER => vpad.set_ff(code.0, value),
-                    id => vpad.play(id, value, now_ms),
-                },
-                _ => {}
+        for asked in self.asked.drain(..) {
+            match asked {
+                Asked::Upload { id, data } => vpad.proxy_upload(id, data),
+                Asked::Erase { id } => vpad.proxy_erase(id),
+                Asked::Event(event) => {
+                    if let evdev::EventSummary::ForceFeedback(_, code, value) = event.destructure()
+                    {
+                        match code.0 {
+                            rumble::FF_GAIN | rumble::FF_AUTOCENTER => vpad.set_ff(code.0, value),
+                            id => vpad.play(id, value, now_ms),
+                        }
+                    }
+                }
             }
         }
     }

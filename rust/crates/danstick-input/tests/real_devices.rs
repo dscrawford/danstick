@@ -1370,7 +1370,10 @@ fn while_republishing<T: Send + 'static>(
         republisher.feedback(0);
         std::thread::sleep(Duration::from_millis(2));
     }
-    playing.join().expect("the game's thread")
+    let played = playing.join().expect("the game's thread");
+    // Answered on the clone's own thread: what the game asked last may not be taken yet.
+    republisher.feedback(0);
+    played
 }
 
 fn next_asked(asked: &std::sync::mpsc::Receiver<Asked>) -> Asked {
@@ -1393,7 +1396,6 @@ fn rumble_reaches_the_source(mode: clone::IdentityMode) {
     )
     .expect("create a clone");
     let node = vpad.node().expect("the clone's node");
-    clone::nonblocking(&vpad.clone).expect("non-blocking");
     let game = open_as_a_game(&node);
     let ff = game
         .supported_ff()
@@ -1564,7 +1566,9 @@ fn upload_to_an_empty_seat(
         seat.answer();
         std::thread::sleep(Duration::from_millis(5));
     }
-    uploading.join().expect("thread")
+    let uploaded = uploading.join().expect("thread");
+    seat.answer();
+    uploaded
 }
 
 /// Seat the pad `found` at `seat`, as a claim under GOTG's fixed seats does.
@@ -1583,7 +1587,6 @@ fn sit_down(found: &pad::Pad, seat: clone::Reserved) -> republish::Republisher {
     )
     .expect("the pad takes the seat");
     assert!(reserved.is_none(), "the seat's device was not reused");
-    clone::nonblocking(&vpad.clone).expect("non-blocking");
     republish::Republisher::new(vec![vpad])
 }
 
@@ -1689,7 +1692,6 @@ fn a_seat_with_rumble_off_keeps_the_games_effects_and_plays_none() {
     needs_uinput!();
     let (found, asked, stop) = spawn_rumbling_source(4);
     let mut vpad = clone_of(&found, 1);
-    clone::nonblocking(&vpad.clone).expect("non-blocking");
     let game = open_as_a_game(&vpad.node().expect("the clone's node"));
     let mut republisher = republish::Republisher::new(vec![vpad]);
     let off = std::collections::BTreeSet::from([1]);
@@ -1870,7 +1872,6 @@ fn flood_sticks(
 /// A clone whose game is read as a game reads it, with nothing on its uinput side to block `pump`.
 fn flooded_seat(found: &pad::Pad) -> (republish::Republisher, Device) {
     let mut vpad = clone_of(found, 1);
-    clone::nonblocking(&vpad.clone).expect("non-blocking");
     let reader = open_as_a_game(&vpad.node().expect("the clone's node"));
     reader.set_nonblocking(true).expect("non-blocking");
     let mut republisher = republish::Republisher::new(vec![vpad]);
@@ -2028,7 +2029,6 @@ fn a_rumble_storm_on_an_evdev_pad_neither_delays_a_press_nor_floods_the_pad() {
     let (found, asked, stop, mut presser) = spawn_slow_rumbling_source(4, Duration::from_millis(8));
     let mut vpad = clone_of(&found, 1);
     let node = vpad.node().expect("the clone's node");
-    clone::nonblocking(&vpad.clone).expect("non-blocking");
     let mut reader = open_as_a_game(&node);
     reader.set_nonblocking(true).expect("non-blocking");
     let mut republisher = republish::Republisher::new(vec![vpad]);

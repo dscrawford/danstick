@@ -202,7 +202,7 @@ fn serve(
     let mut reactor = Reactor::new(danstick_daemon::TICK)?;
     for (index, vpad) in pads.iter().enumerate() {
         reactor.watch(vpad.source.as_fd(), Watched::Source(index))?;
-        reactor.watch(vpad.clone.as_fd(), Watched::Clone(index))?;
+        reactor.watch(vpad.clone.asked_fd(), Watched::Clone(index))?;
     }
     reactor.watch(server.as_fd(), Watched::Dsu)?;
     let mut republisher = Republisher::new(pads);

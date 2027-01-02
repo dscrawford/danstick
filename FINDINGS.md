@@ -3999,3 +3999,47 @@ GOTG must tell this apart from a walked seat.
 
 **Worth generalising.** "Nothing stored" was read as "nothing known". Where
 the pad itself answers the question a walk would, ask the pad.
+
+
+## Rumble cost a game a frame whenever the daemon ticked
+
+Banjo-Kazooie (the N64 recomp, natively on the Deck, on `danstick Player 1`)
+lagged hard with rumble on and played normally with it off. A game's
+`EVIOCSFF` on a uinput clone blocks until the device's owner answers
+`UI_BEGIN_FF_UPLOAD`/`UI_END_FF_UPLOAD`, and danstick answered on its loop,
+as one more readable descriptor in the queue behind the tick. `step_done`
+forwarded a seated pad's input between tick steps but never a clone's
+requests. The Deck's log has ticks of 22 to 41 ms (seating, siblings), and a
+game that sets its rumble every frame waited out each one. The #71 test timed
+the upload on a bare reactor with no ticks, so it never saw this.
+
+`a_game_rumbling_every_frame_never_waits_on_the_daemons_ticks` seats a rumbling
+pad with Steam's virtual pad's identity (28de:11ff, the Deck's source). A game
+updates and plays an effect on the clone every 16.7 ms for 6 s, as
+SDL_RumbleJoystick does, while other pads come and go. On the cluster the
+daemon's ticks run 20 to 92 ms (arrivals, seating, refresh_seating),
+much like the Deck's. Per upload, over 360 frames:
+
+| | p50 | p99 | max | over 4 ms | over 16 ms |
+|---|---|---|---|---|---|
+| before (10 runs) | 0.09–0.12 ms | 12.8–25.5 ms | 41.6–80.3 ms | 11–16 | 4–9 |
+| after (25 runs) | 0.12–0.16 ms | 0.24–1.21 ms | 0.36–3.41 ms | 0 | 0 |
+
+Before, about one frame in 60 waited longer than a whole frame. A play
+(`EV_FF` write) never waited: at most 0.11 ms at p99, before and after. The
+wait was always the upload. One session in 25 after the fix had a p99 of
+1.2 ms with no CPU throttling in the pod, from the node's scheduler, so the
+journey plays a second session when the first misses and fails only if both
+do. Unfixed code misses every session by ten times or more.
+
+Now each uinput clone has a thread of its own (`output::Answerer`) that
+answers uploads and erases as they arrive and queues what was asked for the
+loop. The loop watches an eventfd, and `forward_ready_presses` also takes it
+between tick steps, so rumble still reaches the pad within a step. An ask is
+queued before the game's ioctl returns, so whatever a game has been answered
+for is already there for `take_asked`, as before the fix. The loop is woken
+only after the answer: woken first, it could take the CPU the answer needs.
+
+**Worth generalising.** A latency test that leaves out the loop's other work
+measures the best case. Time the path the way it runs: on the daemon, with
+the daemon busy.

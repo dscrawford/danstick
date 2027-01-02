@@ -16,7 +16,7 @@ use danstick_core::xbox;
 use evdev::uinput::{VirtualDevice, VirtualDeviceBuilder};
 use evdev::{
     AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, Device, EventType, FFEffectCode,
-    FFEffectData, InputEvent, InputId, KeyCode, UInputEvent, UinputAbsSetup,
+    FFEffectData, InputEvent, InputId, KeyCode, UinputAbsSetup,
 };
 use log::{info, warn};
 
@@ -24,7 +24,7 @@ use crate::deck;
 use crate::motion;
 #[cfg(feature = "bench")]
 pub use crate::output::Sink;
-pub use crate::output::{Erase, Output, Upload};
+pub use crate::output::{Asked, Output};
 use crate::pad::{self, Pad, VIRTUAL_PHYS_PREFIX};
 use crate::triton;
 
@@ -608,7 +608,7 @@ pub fn create_on(
                     identity,
                     rumble::for_clone(source.feedback().as_ref(), true).as_ref(),
                 )
-                .map(Output::Uinput),
+                .and_then(Output::new),
             },
         )
     } else {
@@ -638,14 +638,14 @@ pub fn create_on(
                 (
                     identity,
                     build_clone_from(&keys, &axes, player, identity, feedback.as_ref())
-                        .map(Output::Uinput),
+                        .and_then(Output::new),
                 )
             }
             Source::Evdev(device) => {
                 let identity = Identity::for_source(mode, device, player);
                 (
                     identity,
-                    build_clone(device, player, identity).map(Output::Uinput),
+                    build_clone(device, player, identity).and_then(Output::new),
                 )
             }
         }
@@ -770,7 +770,7 @@ pub fn create_on_uinput(
         IdentityMode::Danstick,
         tuning,
         source,
-        Output::Uinput(clone),
+        Output::new(clone)?,
     ))
 }
 
@@ -890,27 +890,19 @@ impl Reserved {
     /// Answer what a game asks of the empty seat: every effect is taken and kept
     /// for the pad that sits down, nothing plays, and the game never waits on uinput.
     pub fn answer(&mut self) {
-        let _ = nonblocking(&self.device);
-        let Ok(events) = self.device.fetch_events() else {
+        let mut asked = Vec::new();
+        if self.device.take_asked(&mut asked).is_err() {
             return;
-        };
-        for event in events {
-            if let evdev::EventSummary::UInput(uinput, code, _) = event.destructure() {
-                match code {
-                    evdev::UInputCode::UI_FF_UPLOAD => {
-                        if let Ok(mut upload) = self.device.begin_upload(uinput) {
-                            self.effects.insert(upload.effect_id(), upload.effect());
-                            upload.set_retval(0);
-                        }
-                    }
-                    evdev::UInputCode::UI_FF_ERASE => {
-                        if let Ok(mut erase) = self.device.begin_erase(uinput) {
-                            self.effects.remove(&(erase.effect_id() as i16));
-                            erase.set_retval(0);
-                        }
-                    }
-                    _ => {}
+        }
+        for asked in asked {
+            match asked {
+                Asked::Upload { id, data } => {
+                    self.effects.insert(id, data);
                 }
+                Asked::Erase { id } => {
+                    self.effects.remove(&id);
+                }
+                Asked::Event(_) => {}
             }
         }
     }
@@ -930,8 +922,9 @@ pub fn reserve(player: u32, identity: Identity) -> Result<Reserved, CloneError> 
         identity,
         Some(&rumble::for_reserved()),
     )
+    .and_then(Output::new)
     .map(|device| Reserved {
-        device: Output::Uinput(device),
+        device,
         effects: BTreeMap::new(),
     })
     .map_err(|error| CloneError::Build(player, error))
@@ -1270,18 +1263,9 @@ impl VirtualPad {
         }
     }
 
-    pub fn proxy_upload(&mut self, event: UInputEvent) {
-        let player = self.player;
-        let Ok(mut upload) = self
-            .clone
-            .begin_upload(event)
-            .inspect_err(|error| warn!("player {player}: effect upload could not begin: {error}"))
-        else {
-            return;
-        };
-        // Answered before the pad has it: the game never waits on the pad's driver.
-        self.load(upload.effect_id(), upload.effect());
-        upload.set_retval(0);
+    /// Take a game's effect, already answered, for the pad behind the clone.
+    pub fn proxy_upload(&mut self, id: i16, data: FFEffectData) {
+        self.load(id, data);
     }
 
     /// The class of an event bound for the clone.
@@ -1373,16 +1357,7 @@ impl VirtualPad {
         }
     }
 
-    pub fn proxy_erase(&mut self, event: UInputEvent) {
-        let player = self.player;
-        let Ok(mut erase) = self
-            .clone
-            .begin_erase(event)
-            .inspect_err(|error| warn!("player {player}: effect erase could not begin: {error}"))
-        else {
-            return;
-        };
-        let id = erase.effect_id() as i16;
+    pub fn proxy_erase(&mut self, id: i16) {
         self.effects.remove(&id);
         if let Some(player) = self.source.driven_rumble() {
             player.erase(id);
@@ -1390,7 +1365,6 @@ impl VirtualPad {
         if let Some(writer) = &self.ff_out {
             writer.erase(id);
         }
-        erase.set_retval(0);
     }
 
     /// Start (`count` times) or stop (0) one of the game's effects on the source.
