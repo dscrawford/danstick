@@ -7468,3 +7468,273 @@ fn a_stored_walk_keeps_a_stream_pad_off_its_own_controls() {
     let bindings = seat.bindings();
     assert_eq!(bindings["own_controls"], false, "{bindings}");
 }
+
+const RUMBLE_FRAMES: PadId = PadId {
+    name: "DANSTICK RSTESTRUMBLEFRAMES X-Box 360 pad 0",
+    pid: MIRROR_PID,
+    only: "RSTESTRUMBLEFRAMES",
+};
+const RUMBLE_FRAMES_GUEST: PadId = PadId {
+    name: "DANSTICK RSTESTRUMBLEFRAMES guest",
+    pid: 0x0f61,
+    only: "RSTESTRUMBLEFRAMES",
+};
+
+/// How often the cgroup's CPU quota has stopped this test, to tell a stall danstick did not make.
+fn cpu_throttled() -> u64 {
+    std::fs::read_to_string("/sys/fs/cgroup/cpu.stat")
+        .ok()
+        .and_then(|stat| {
+            stat.lines()
+                .find_map(|line| line.strip_prefix("nr_throttled "))
+                .and_then(|count| count.trim().parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+/// What one kind of call cost a game, in ms, sorted.
+struct CallCost(Vec<f64>);
+
+impl CallCost {
+    fn line(&self, what: &str) -> String {
+        let ms = &self.0;
+        format!(
+            "{what}: n={} p50={:.3} p99={:.3} max={:.3} over4={} over16={}",
+            ms.len(),
+            percentile(ms, 0.5),
+            percentile(ms, 0.99),
+            ms.last().copied().unwrap_or(f64::NAN),
+            ms.iter().filter(|&&ms| ms > 4.0).count(),
+            ms.iter().filter(|&&ms| ms > 16.0).count(),
+        )
+    }
+}
+
+/// One game session's rumble calls.
+struct Session {
+    uploads: CallCost,
+    plays: CallCost,
+    failed: Option<String>,
+    slowest: Vec<(f64, std::time::SystemTime)>,
+}
+
+impl Session {
+    /// What this session cost a game beyond the budget, if anything.
+    fn missed(&self, p99_ms: f64, worst_ms: f64) -> Option<String> {
+        let p99 = percentile(&self.uploads.0, 0.99);
+        if p99 >= p99_ms {
+            return Some(format!("a game's rumble upload took {p99:.2} ms at p99"));
+        }
+        [("upload", &self.uploads), ("play", &self.plays)]
+            .into_iter()
+            .find_map(|(what, cost)| {
+                let worst = cost.0.last().copied().unwrap_or(0.0);
+                (worst >= worst_ms).then(|| format!("a game's rumble {what} took {worst:.2} ms"))
+            })
+    }
+}
+
+impl std::fmt::Display for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "RUMBLEFRAMES {}\nRUMBLEFRAMES {}\nRUMBLEFRAMES uploads over 1 ms at {:?}",
+            self.uploads.line("upload"),
+            self.plays.line("play"),
+            self.slowest
+        )
+    }
+}
+
+/// A game on `node` setting its rumble every `frame` for `playing`, as SDL_RumbleJoystick does.
+fn rumble_every_frame(node: &str, frame_time: Duration, playing: Duration) -> Session {
+    let level = |level: u16| evdev::FFEffectData {
+        direction: 0,
+        trigger: evdev::FFTrigger::default(),
+        replay: evdev::FFReplay {
+            length: 1000,
+            delay: 0,
+        },
+        kind: evdev::FFEffectKind::Rumble {
+            strong_magnitude: level,
+            weak_magnitude: level / 2,
+        },
+    };
+    let mut clone = evdev::Device::open(node).expect("the game's handle");
+    let mut effect = clone.upload_ff_effect(level(1)).expect("an effect");
+    let (mut uploads, mut plays, mut slowest) = (Vec::new(), Vec::new(), Vec::new());
+    let mut now = 1u16;
+    let start = Instant::now();
+    let mut frame = 0u32;
+    let mut failed = None;
+    while start.elapsed() < playing {
+        now = now.wrapping_add(977) | 1;
+        let asked = Instant::now();
+        if let Err(error) = effect.update(level(now)) {
+            failed = Some(format!("frame {frame}: update: {error}"));
+            break;
+        }
+        let took = asked.elapsed().as_secs_f64() * 1000.0;
+        uploads.push(took);
+        if took > 1.0 {
+            slowest.push((took, std::time::SystemTime::now()));
+        }
+        let asked = Instant::now();
+        if let Err(error) = effect.play(1) {
+            failed = Some(format!("frame {frame}: play: {error}"));
+            break;
+        }
+        plays.push(asked.elapsed().as_secs_f64() * 1000.0);
+        frame += 1;
+        if let Some(rest) = (start + frame_time * frame).checked_duration_since(Instant::now()) {
+            std::thread::sleep(rest);
+        }
+    }
+    if failed.is_none() {
+        let _ = effect.stop();
+    }
+    drop(effect);
+    uploads.sort_by(f64::total_cmp);
+    plays.sort_by(f64::total_cmp);
+    Session {
+        uploads: CallCost(uploads),
+        plays: CallCost(plays),
+        failed,
+        slowest,
+    }
+}
+
+/// Banjo-Kazooie's rumble on the Deck (danstick#76): a game on a clone sets its rumble every
+/// frame, as SDL_RumbleJoystick does (an effect update and a play), while the daemon's ticks
+/// do their usual seating and siblings work; no call may cost the game a frame.
+#[test]
+fn a_game_rumbling_every_frame_never_waits_on_the_daemons_ticks() {
+    if !uinput_writable() {
+        eprintln!("skipped: /dev/uinput is not writable");
+        return;
+    }
+    const UPLOAD_P99_MS: f64 = 1.0;
+    const WORST_MS: f64 = 4.0;
+    const FRAME: Duration = Duration::from_micros(16_667);
+    const PLAYING: Duration = Duration::from_secs(6);
+    let _seated = LiveGuard::for_signature(format!(
+        "{MIRROR_VID:04x}:{MIRROR_PID:04x}:{}",
+        RUMBLE_FRAMES.name
+    ));
+    let _guest = LiveGuard::new(RUMBLE_FRAMES_GUEST);
+    let root = std::env::temp_dir().join(format!("danstick-rumbleframes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let log = root.join("daemon.log");
+
+    // Steam's virtual pad, as danstick's source on a Deck, with motors Steam answers for.
+    let mut steam = TestPad::rumbling(RUMBLE_FRAMES.name, MIRROR_VID, MIRROR_PID);
+    let mut daemon = Daemon::spawn(&root, RUMBLE_FRAMES, &[], &[], Some(&log));
+    daemon.seat_by_hold(&mut steam);
+    steam.emit(EventType::KEY.0, FIRST_KEY, 0);
+    let added = daemon
+        .wait_for("controller", |e| e["action"] == "added", 5.0)
+        .expect("a controller event");
+    let node = added["roster"]
+        .as_array()
+        .and_then(|roster| roster.iter().find(|p| p["player"] == 1))
+        .and_then(|entry| entry["virtual"]["node"].as_str())
+        .unwrap_or_else(|| panic!("player 1's clone node: {added}"))
+        .to_owned();
+    // Over a game the overlay keeps seating open for anybody who picks a pad up.
+    daemon.send(serde_json::json!({"cmd": "seating", "open": true, "players": 4}));
+    daemon
+        .sock
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .expect("short reads");
+
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Pads coming and going, as a stream's and danstick's own do: every tick has work.
+    let churn = {
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut rounds = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut guest = TestPad::new(RUMBLE_FRAMES_GUEST);
+                let other = TestPad::with_id("DANSTICK RSTESTELSEWHERE pad", PAD_VID, 0x0f62);
+                // Pressed, but never long enough to take a seat.
+                guest.emit(EventType::KEY.0, FIRST_KEY, 1);
+                std::thread::sleep(Duration::from_millis(60));
+                guest.emit(EventType::KEY.0, FIRST_KEY, 0);
+                std::thread::sleep(Duration::from_millis(190));
+                drop(guest);
+                drop(other);
+                std::thread::sleep(Duration::from_millis(150));
+                rounds += 1;
+            }
+            rounds
+        })
+    };
+    let throttled_before = cpu_throttled();
+    let mut forwarded = 0;
+    let mut sessions: Vec<Session> = Vec::new();
+    // A second session only if the first misses: a busy node's scheduler can cost one,
+    // while a rumble answered behind the ticks misses every session by ten times.
+    for _ in 0..2 {
+        let node = node.clone();
+        let game = std::thread::spawn(move || rumble_every_frame(&node, FRAME, PLAYING));
+        // Steam's side: take what danstick forwards, as Steam does for its motors.
+        while !game.is_finished() {
+            forwarded += steam.answer_ff();
+            daemon.pump(0.0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let session = game.join().expect("the game");
+        let done = session.failed.is_some() || session.missed(UPLOAD_P99_MS, WORST_MS).is_none();
+        sessions.push(session);
+        if done {
+            break;
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let rounds = churn.join().expect("the churn");
+    let settled = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < settled {
+        steam.answer_ff();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let logged = std::fs::read_to_string(&log).unwrap_or_default();
+    let slow_steps: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("slow step"))
+        .collect();
+    eprintln!(
+        "RUMBLEFRAMES churn={rounds} forwarded={forwarded} throttled={}",
+        cpu_throttled().saturating_sub(throttled_before),
+    );
+    for session in &sessions {
+        eprintln!("{session}");
+    }
+    eprintln!(
+        "RUMBLEFRAMES slow steps ({}):\n{}",
+        slow_steps.len(),
+        slow_steps.join("\n")
+    );
+    let last = sessions.last().expect("a session");
+    if let Some(failed) = &last.failed {
+        let said: Vec<&str> = logged
+            .lines()
+            .filter(|line| !line.contains("slow step"))
+            .collect();
+        panic!(
+            "the game's rumble failed at {failed}; the daemon said:\n{}",
+            said.join("\n")
+        );
+    }
+    assert!(
+        rounds >= 3,
+        "the other pads came and went only {rounds} times"
+    );
+    assert!(forwarded > 0, "no rumble reached Steam's pad");
+    if let Some(missed) = last.missed(UPLOAD_P99_MS, WORST_MS) {
+        panic!("{missed}, in each of {} session(s)", sessions.len());
+    }
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&root);
+}
