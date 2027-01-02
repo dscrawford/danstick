@@ -36,6 +36,7 @@ pub mod sdl;
 pub mod slots;
 pub mod standard;
 pub mod state;
+pub mod steampad;
 pub mod tuning;
 pub mod twins;
 pub mod wire;
