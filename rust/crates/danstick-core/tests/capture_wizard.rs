@@ -52,7 +52,11 @@ fn hold(run: &mut MappingRun, code: u16, at: f64) -> Outcome {
 }
 
 fn skip_to(run: &mut MappingRun, target: usize) -> f64 {
-    let mut clock = 0.0;
+    skip_from(run, target, 0.0)
+}
+
+fn skip_from(run: &mut MappingRun, target: usize, start: f64) -> f64 {
+    let mut clock = start;
     while run.index() < target {
         let outcome = hold(run, SKIP_BUTTON, clock);
         assert!(
@@ -570,6 +574,71 @@ fn a_strict_run_refuses_a_button_another_control_holds() {
     assert_eq!(run.conflict(), Some(first), "the refusal names its holder");
     assert_eq!(run.current(), Some(second), "a refusal does not advance");
     assert_eq!(run.bindings().len(), 1);
+}
+
+fn xboxseries_run() -> MappingRun {
+    MappingRun::new(
+        1,
+        layout::get("xboxseries"),
+        (0x130..0x13f).collect(),
+        String::new(),
+        BTreeMap::new(),
+        BTreeSet::new(),
+    )
+}
+
+fn prompt(control: Control) -> usize {
+    layout::get("xboxseries")
+        .controls
+        .iter()
+        .position(|c| c.canonical == control)
+        .expect("the Xbox Series layout asks for it")
+}
+
+#[test]
+fn guide_never_shares_a_button_even_when_sharing_is_allowed() {
+    // A Deck behind Steam has no Guide, so Select answered it too (GOTG #579).
+    let select = 0x13a;
+    let mut run = xboxseries_run();
+    let clock = skip_to(&mut run, prompt(Control::Back));
+    assert_eq!(recorded(&tap(&mut run, select, clock)).0, Control::Back);
+    let clock = skip_from(&mut run, prompt(Control::Guide), clock + TAP + AFTER_GAP);
+
+    let outcome = tap(&mut run, select, clock);
+
+    assert_eq!(
+        outcome,
+        Outcome::Refused {
+            claim: Claim::Button { code: select },
+            held_by: Control::Back
+        }
+    );
+    assert_eq!(
+        run.current(),
+        Some(Control::Guide),
+        "a refusal does not advance"
+    );
+    assert!(!run.bindings().contains_key(&Control::Guide));
+}
+
+#[test]
+fn a_button_guide_holds_is_not_shared_with_a_later_prompt() {
+    let home = 0x13c;
+    let mut run = xboxseries_run();
+    let clock = skip_to(&mut run, prompt(Control::Guide));
+    assert_eq!(recorded(&tap(&mut run, home, clock)).0, Control::Guide);
+    let misc1 = run.current().expect("Share comes after Guide");
+
+    let outcome = tap(&mut run, home, clock + TAP + AFTER_GAP);
+
+    assert_eq!(
+        outcome,
+        Outcome::Refused {
+            claim: Claim::Button { code: home },
+            held_by: Control::Guide
+        }
+    );
+    assert_eq!(run.current(), Some(misc1));
 }
 
 #[test]

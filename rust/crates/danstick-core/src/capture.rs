@@ -455,11 +455,17 @@ impl MappingRun {
             .find(|holder| Some(*holder) != self.current())
     }
 
-    /// Take `claim` for the current control, sharing it with whoever holds it unless `strict`.
+    /// Whether the current control may share an input with `holder`: never with Guide,
+    /// which Steam reads as its own button, so every press of the other would be Steam's.
+    fn may_share_with(&self, holder: Control) -> bool {
+        !self.strict && holder != Control::Guide && self.current() != Some(Control::Guide)
+    }
+
+    /// Take `claim` for the current control, sharing it with whoever holds it if it may.
     fn take(&mut self, binding: Binding, claim: Claim, now: f64) -> Outcome {
         let holder = self.taken_by_other(claim);
         match holder {
-            Some(holder) if self.strict => self.refuse(claim, holder),
+            Some(holder) if !self.may_share_with(holder) => self.refuse(claim, holder),
             _ => {
                 let outcome = self.record(binding, claim, now);
                 self.conflict = holder;
@@ -726,8 +732,8 @@ impl MappingRun {
                 index: 0,
                 value: bit,
             };
-            if self.strict {
-                if let Some(holder) = self.taken_by_other(claim) {
+            if let Some(holder) = self.taken_by_other(claim) {
+                if !self.may_share_with(holder) {
                     return self.refuse(claim, holder);
                 }
             }
@@ -751,8 +757,8 @@ impl MappingRun {
             code: event.code,
             sign,
         };
-        if self.strict {
-            if let Some(holder) = self.taken_by_other(claim) {
+        if let Some(holder) = self.taken_by_other(claim) {
+            if !self.may_share_with(holder) {
                 return self.refuse(claim, holder);
             }
         }
