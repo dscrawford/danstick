@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use danstick_core::profile::{self, Profile};
+use danstick_core::steampad;
 use log::warn;
 
 use crate::pad::Pad;
@@ -23,18 +24,48 @@ fn base(directory: Option<&Path>) -> PathBuf {
     directory.map(Path::to_path_buf).unwrap_or_else(dir)
 }
 
+/// Where Steam says which controller is in each of its virtual pads' slots.
+pub const STEAM_PAD_INFO_ENV: &str = "DANSTICK_STEAM_PAD_INFO";
+
+fn steam_pad_info() -> Option<String> {
+    let path = env_path(STEAM_PAD_INFO_ENV)
+        .or_else(|| env_path("SteamVirtualGamepadInfo"))
+        .unwrap_or_else(|| {
+            home()
+                .join(".local/share/Steam/config")
+                .join("virtualgamepadinfo.txt")
+        });
+    std::fs::read_to_string(path).ok()
+}
+
 pub fn signature_of(pad: &Pad) -> String {
-    profile::signature(pad.vid, pad.pid, &pad.name)
+    if steampad::slot_of(pad.vid, pad.pid, &pad.name).is_none() {
+        return profile::signature(pad.vid, pad.pid, &pad.name);
+    }
+    steampad::signature(pad.vid, pad.pid, &pad.name, steam_pad_info().as_deref())
 }
 
 pub fn path_for(pad: &Pad, directory: Option<&Path>) -> PathBuf {
     base(directory).join(profile::filename(&signature_of(pad)))
 }
 
+/// A Steam pad's file from before it was known by its controller: by Steam's slot.
+fn slot_path_for(pad: &Pad, directory: Option<&Path>) -> PathBuf {
+    base(directory).join(profile::filename(&profile::signature(
+        pad.vid, pad.pid, &pad.name,
+    )))
+}
+
 /// Never fails: a damaged file costs the pad its settings, not its existence.
 pub fn load(pad: &Pad, directory: Option<&Path>) -> Option<Profile> {
-    let path = path_for(pad, directory);
-    let text = std::fs::read_to_string(&path).ok()?;
+    load_as(pad, directory, &signature_of(pad))
+}
+
+fn load_as(pad: &Pad, directory: Option<&Path>, signature: &str) -> Option<Profile> {
+    let path = base(directory).join(profile::filename(signature));
+    let text = std::fs::read_to_string(&path)
+        .or_else(|_| std::fs::read_to_string(slot_path_for(pad, directory)))
+        .ok()?;
     let value = serde_json::from_str(&text).ok()?;
     let (profile, rejected) = Profile::from_value(&value);
     for axis in rejected {
@@ -59,9 +90,12 @@ pub fn save(profile: &Profile, directory: Option<&Path>) -> std::io::Result<Path
     Ok(path)
 }
 
-/// True if there was anything to forget.
+/// True if there was anything to forget; a Steam pad's slot file goes too, or load would find it.
 pub fn forget(pad: &Pad, directory: Option<&Path>) -> bool {
-    std::fs::remove_file(path_for(pad, directory)).is_ok()
+    let own = std::fs::remove_file(path_for(pad, directory)).is_ok();
+    let by_slot = steampad::slot_of(pad.vid, pad.pid, &pad.name).is_some()
+        && std::fs::remove_file(slot_path_for(pad, directory)).is_ok();
+    own || by_slot
 }
 
 pub fn is_known(pad: &Pad, directory: Option<&Path>) -> bool {
@@ -100,6 +134,50 @@ mod tests {
             path.file_name().and_then(|n| n.to_str()),
             Some("0079_1879_N64_Adapter.json")
         );
+    }
+
+    fn steam_pad(slot: u32) -> Pad {
+        Pad {
+            vid: steampad::VID,
+            pid: steampad::PID,
+            ..pad(&format!("Microsoft X-Box 360 pad {slot}"))
+        }
+    }
+
+    const DECK_IN_SLOT_1: &str =
+        "[slot 1]\nname=#SettingsController_SteamController\nVID=0x28de\nPID=0x1205\n";
+
+    #[test]
+    fn a_steam_pad_finds_its_slot_file_until_it_has_one_of_its_own() {
+        let dir = scratch("steam-slot");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let pad = steam_pad(1);
+        let by_controller = steampad::signature(pad.vid, pad.pid, &pad.name, Some(DECK_IN_SLOT_1));
+        assert_eq!(by_controller, "28de:11ff:Steam pad of 28de:1205");
+        let old = Profile {
+            signature: profile::signature(pad.vid, pad.pid, &pad.name),
+            name: "by slot".to_owned(),
+            ..Profile::default()
+        };
+        save(&old, Some(&dir)).expect("save");
+        assert_eq!(
+            load_as(&pad, Some(&dir), &by_controller).map(|p| p.name),
+            Some("by slot".to_owned()),
+            "the slot's file stands in while there is no other"
+        );
+
+        let new = Profile {
+            signature: by_controller.clone(),
+            name: "by controller".to_owned(),
+            ..Profile::default()
+        };
+        save(&new, Some(&dir)).expect("save");
+        assert_eq!(
+            load_as(&pad, Some(&dir), &by_controller).map(|p| p.name),
+            Some("by controller".to_owned())
+        );
+        assert!(dir.join("28de_11ff_Steam_pad_of_28de_1205.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

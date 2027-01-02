@@ -41,6 +41,19 @@ Steam's pads and tells them apart by timing (`danstick_core::echo`): the one
 repeating a clone is nobody, the one repeating an Xbox pad is held with the
 Xbox pad's seat, and the Deck's, repeating nothing danstick reads, is the Deck.
 
+A Steam pad's name is only its slot, `Microsoft X-Box 360 pad N`, and Steam
+renumbers slots when controllers come, go or are reordered. So its profile is
+keyed by the controller Steam says is in that slot, read from the file
+`SteamVirtualGamepadInfo` names (Steam's `config/virtualgamepadinfo.txt`;
+`DANSTICK_STEAM_PAD_INFO` overrides the path): `28de_11ff_Steam_pad_of_28de_1205.json`
+for the Deck's own controls, whichever slot they are in. It stays a `28de:11ff`
+profile, because Steam's pad numbers its buttons its own way, not as the
+`Steam Deck` node does. A slot Steam says nothing of keeps the name-keyed file,
+and a profile saved before this is still found under its slot name until the
+next save writes the new one. On 2027-01-01 a map saved for pad 0 (Select also
+Guide) followed the Deck until the owner reordered Steam's controllers (GOTG
+#579).
+
 ## Why it is not an Xbox pad
 
 Four things, all measured, all in `fakepad::STEAM_DECK`:
